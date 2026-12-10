@@ -1446,3 +1446,8 @@ export interface RpcUsageAutoCheckinRequest {
 export interface RpcUsageAutoCheckinResponse {
   autoCheckin: RpcUsageAutoCheckinState
 }
+/**
+ * buddy (腾讯 CodeBuddy / WorkBuddy) 凭据，存储在 BUDDY_ACCESS_TOKEN 或
+ * BUDDY_ACCOUNT_XXX 下。定义与解析工具放在 buddy.ts。
+ */
+export type { BuddyCredential } from './buddy.js'

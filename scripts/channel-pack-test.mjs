@@ -119,7 +119,8 @@ try {
   apply(ctx, { disableOpencode: true })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(adapters.has('opencode'), false, 'disabled account provider is not registered')
-  assert.equal(adapters.size, 10, 'all other account providers remain registered')
+  assert.equal(adapters.size, 12, 'all other account providers remain registered')
+  for (const provider of ['buddy', 'workbuddy']) assert.equal(adapters.has(provider), true, `${provider} is registered`)
   verifyChannelImagePricing(adapters)
   console.log('ok  十渠道同步图片计价：缺失及默认方法兜底，厂商计价优先，重复图片与已卸载图片正确计数')
   assert.equal(writes.length, 0, 'mount neither creates nor deletes credentials')
@@ -135,6 +136,25 @@ try {
       body: JSON.stringify({ type: 'client-request', rpcId: 'test', method: 'channel-pack', payload: { method, payload } }),
     }))
     return (await response.json()).result
+  }
+  // Every mounted provider must pass the account-reference whitelist. Upstream
+  // has missed it four times (minimax, opencode, gemini, and now buddy), and
+  // every miss looks identical at runtime: the card renders, then any action
+  // answers "不支持此渠道。" because `isSupportedProvider` reads that list.
+  // 这里走真实 RPC —— 白名单不通过时 `account.list` 正是回那条文案的入口。
+  for (const provider of adapters.keys()) {
+    const listed = await call('account.list', { provider })
+    assert.equal(listed.ok, true, `${provider} passes the account whitelist (${JSON.stringify(listed.error ?? '')})`)
+  }
+  // Credit/status dispatch must exist for both Buddy products too. The fixture
+  // account pool may be empty, so an empty successful list is enough here: the
+  // important regression is that the request does not fall through to
+  // `unsupported provider`.
+  for (const provider of ['buddy', 'workbuddy']) {
+    for (const method of ['credits.status', 'credits.balances', 'credits.claimAll']) {
+      const result = await call(method, { provider })
+      assert.equal(result.ok, true, `${provider} ${method} is dispatched (${JSON.stringify(result.error ?? '')})`)
+    }
   }
   for (const [method, payload] of [
     ['opencode.addAccount', { apiKey: 'test-key' }],
@@ -185,6 +205,20 @@ try {
   assert.equal(fetched.length, beforeUnsupportedFetch, 'automatic check-in sends no unsupported upstream request')
   assert.equal(automaticClaims, 1, 'supported channel actually signed in')
   assert.equal(writes.length, 0, 'startup and automatic check-in preserve all historical credentials')
+
+  // 「添加账号」是页面上的第一个按钮，走的正是 `account.create`。这里证明两个
+  // WorkBuddy 产品**走进了自己的登录分支**，而不是被白名单拒绝或落到未知方法。
+  // 离线套件禁网，取 auth state 必然失败，因此错误必须指向那次网络请求。
+  //
+  // 只断言错误形态、不要求成功：成功的登录会启动一个后台轮询（默认 5 分钟），
+  // 既把测试进程吊在那里，也会让上面那些「零上游请求」的计数失效。分派是否接对，
+  // 在这一层就已经能证明。
+  for (const provider of ['buddy', 'workbuddy']) {
+    const created = await call('account.create', { provider })
+    assert.equal(created.ok, false, `${provider}: offline auth-state fetch fails`)
+    assert.notEqual(created.error?.code, 'provider-unsupported', `${provider}: not the whitelist rejection`)
+    assert.match(created.error?.message ?? '', /登录地址|network/i, `${provider}: the failure is the auth-state request`)
+  }
   ctx.loomyAuth.claimDailyQuota = savedClaim
   await ctx.accountPool.removeAccount('automatic-loomy')
   creds.delete('AUTO_LOOMY_FIXTURE')
@@ -268,10 +302,10 @@ try {
     visit(node.children)
   }
   visit(tree)
-  assert.equal(cards.length, 10)
+  assert.equal(cards.length, 12)
   for (const provider of ['opencode', 'unsupported-alpha', 'unsupported-beta']) assert.equal(cards.includes(provider), false)
   assert.deepEqual([...cards].sort(), [...adapters.keys()].sort(), 'UI and mounted account providers agree')
-  console.log('ok  actual channel page: 10 account cards, OpenCode and unsupported providers removed')
+  console.log('ok  actual channel page: 12 account cards, OpenCode and unsupported providers removed')
   await verifyChannelModelActions()
   await verifyChannelCreditsUi()
   console.log('ok  共享渠道余额：十渠道能力、失败原因、重试、签到反馈和请求交错')

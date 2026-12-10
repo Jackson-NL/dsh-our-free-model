@@ -1,5 +1,31 @@
 /**
- * 官方 ZCode 的 system 身份块（**3012 准入的唯一开关**）。
+ * 官方 ZCode 的 system 身份块（**准入的必要材料**）。
+ *
+ * ## ⚠⚠ 2026-12-05：上游把「客户端版本」也纳入了准入（改本文件前先读）
+ *
+ * 约 2026-11 下旬起，光有身份块不够了。上游 issue #959 / #994 的两份独立实测：
+ *
+ * | 声明版本（`X-ZCode-App-Version` / `User-Agent`） | `system[0]` | 结果 |
+ * |---|---|---|
+ * | 旧版（≤ 3.17.2） | 旧前缀（42 字符） | **HTTP 200 + `application/json` `{"code":0,"msg":"","logid":"…"}`** —— 0 个 SSE 事件，请求不路由模型 |
+ * | 4.0.0 | 旧前缀（42 字符） | ✗ 405 + `3012`（**有**冷却惩罚） |
+ * | 4.0.0 | 现行前缀（{@link OFFICIAL_CLI_PREFIX}） | ✓ 200 + `text/event-stream` |
+ *
+ * 三条结论，分别落在三个文件里：
+ *
+ * 1. **前缀换成现行的 35 字符**（本文件）。取自官方 4.1.2 的
+ *    `resources/glm/zcode.cjs`（常量 `sac`），与 #959 抓到的官方 4.0.0 请求逐字一致
+ *    （三段长度 `[35, 1229, 4721]` 的第一段）。
+ * 2. **版本声明换成现行官方版本**（`zcode.ts` 的 `ZCODE_APP_VERSION_FALLBACK`、
+ *    `zcode-upstream.ts` 的 `buildZcodeHeaders`）。
+ * 3. **第 2、3 块的内容不是判据**：#959 作者用旧 3.17.2 的文本配现行前缀照样通过
+ *    （之后才换成官方文本求一致）。故下面的 stable 三段**保持不动**。
+ *    ⚠ 这条依据是 issue 作者的实测，本仓库**没有**独立复测；若上游日后开始校验，
+ *    官方 4.1.2 三块的原文需重新从 `zcode.cjs` 程序化提取（方法见「本文件里的文本从哪来」）。
+ *
+ * ⚠ 被拒的两种形态处置**完全不同**：`200 + {"code":0}` **没有** `3012` 的冷却惩罚，
+ * 但会被误当成「秒回空 = 额度用尽」（给好账号打当日限额）—— 识别与文案见
+ * `zcode-adapter.ts` 的 `isZcodeSilentAck` / `zcodeClientRejectedMessage`。
  *
  * ## 为什么必须内置这段文本
  *
@@ -7,7 +33,8 @@
  * 缺少官方的身份块结构时，直接返回
  * `\{"code":3012,"msg":"request has been blocked due to unusual activity."\}`（实测）。
  *
- * 实测矩阵（同账号、同 captcha 来源）：
+ * 实测矩阵（同账号、同 captcha 来源；**2026-09 的结果，当时前缀是 42 字符的旧版**，
+ * 版本门控见上一节）：
  *
  * | system 内容 | 字符数 | 结果 |
  * |---|---|---|
@@ -30,6 +57,8 @@
  *    本次逐项排除的**非判据**还有：HTTP 头、版本头（`3.14.3`/`3.14.4`/`4.0.0`）、
  *    请求频率（单账号无间隔连发 6 发）、多轮历史（`tool_use`/`tool_result`）、
  *    `tools` 声明、账号池中的其它账号。完整矩阵见 README 的 ZCode 章节。
+ *    ⚠ 其中「版本头不是判据」**已失效**：2026-11 下旬起旧版本号直接被静默拒绝，
+ *    见文件头第一节。
  *
  * ⚠ 即便如此，「身份块达标仍 3012」**目前没有已知解释**。遇到时的可观测信息
  * 由 `src/zcode-diagnostics.ts` 打进错误文案（账号序号 / 计数 / 间隔 /
@@ -48,11 +77,19 @@
  * `a137460387/zcode2api` 的 `src/upstream/zcode-system.json` 提取，
  * 该项目由官方 3.11.2 bundle 反解。本仓库按**程序化提取**（esbuild 编译后
  * 读常量再字面量化）落地，避免手抄引入偏差。
+ *
+ * 前缀 {@link OFFICIAL_CLI_PREFIX} 于 2026-12-05 改取自官方 **4.1.2** 的
+ * `resources/glm/zcode.cjs`（常量 `sac`；按字符白名单校验后只求值纯字面量）。
  */
 
-/** 第一块：CLI 身份前缀（官方以此开头，42 字符）。 */
+/**
+ * 第一块：CLI 身份前缀（官方以此开头，**35 字符**）。
+ *
+ * ⚠ 2026-12-05 从旧版的 `"You are ZCode, an interactive coding agent"`（42 字符）
+ * 换成现行文本 —— 旧版配现行版本声明会被 `405 + 3012` 拒绝（见文件头）。
+ */
 export const OFFICIAL_CLI_PREFIX: string =
-  "You are ZCode, an interactive coding agent"
+  "You are ZCode, an interactive agent"
 
 /**
  * 第二块：stable 段（多段用 `\n\n` 连接）。
@@ -69,8 +106,8 @@ export const OFFICIAL_STABLE_SECTIONS: readonly string[] = [
   "# Working style\n\nWhen you have enough information to act, act. Do not re-derive facts already established in the conversation, re-litigate a decision the user has already made, or narrate options you will not pursue. If you are weighing a choice, give a recommendation, not an exhaustive survey. Prefer reading the actual file or running the actual command over reasoning about what it probably contains. When a signal pattern-matches to a known failure, check that the evidence actually supports that specific diagnosis before acting on it.",
 ]
 
-/** 官方预期的 `cliPrefix + stable` 合计长度（供自检与单测断言）。 */
-export const OFFICIAL_IDENTITY_CHARS = 2900
+/** `cliPrefix + stable` 的合计长度（35 + 2 + 2856；供自检与单测断言）。 */
+export const OFFICIAL_IDENTITY_CHARS = 2893
 
 /** Anthropic Messages 的内容块（ZCode 只接受 `text` 块）。 */
 export interface ZcodeTextBlock {
@@ -85,8 +122,8 @@ export interface ZcodeTextBlock {
  * ## 结构（逐字复刻官方，**不要"优化"**）
  *
  * ```
- * block[0] = cliPrefix（42 字符）          ← 准入必需
- * block[1] = stable（2856 字符）           ← 准入必需
+ * block[0] = cliPrefix（35 字符）          ← 准入必需，且要与声明的客户端版本配套
+ * block[1] = stable（2856 字符）           ← 准入必需（2026-09 实测：只有 cliPrefix 会 3012）
  * block[2] = "# Environment" 段
  * block[3..] = 调用方的 system（追加在最后）
  * ```

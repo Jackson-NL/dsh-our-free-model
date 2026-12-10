@@ -47,13 +47,14 @@ export interface ZcodeChannelInfo {
  */
 export const ZCODE_BIZ_ORIGIN = 'https://api.z.ai'
 
-/** 两条通道各自承载的模型（键为小写 model id）。 */
+/** 两条通道各自承载的模型（键为小写 model id），与官方 release 里各套餐的 `builtinModelIds` 一致。 */
 const CHANNEL_MODELS: Readonly<Record<ZcodeChannel, readonly string[]>> = {
-  'start-plan': ['glm-5.3-flash', 'glm-5.2', 'glm-5-turbo'],
-  // ⚠ 只开官方 `builtinModelIds` 确认过的两个（`GLM-5.3` / `GLM-5.3-Flash`）。
+  // Start Plan 清单：`GLM-5.4` 排第一条（官方 release 的 `account:*-start-plan`）。
+  'start-plan': ['glm-5.4', 'glm-5.3-flash', 'glm-5.2', 'glm-5-turbo'],
+  // ⚠ 只列官方 `builtinModelIds` 确认过的三个（`GLM-5.4` / `GLM-5.3` / `GLM-5.3-Flash`）。
   //   远端 `GET api.z.ai/api/anthropic/v1/models` 实测有 11 个，但官方做了白名单
-  //   限制；其余 9 个订阅是否覆盖**未验证**（见设计文档 §9 的待实测清单）。
-  'coding-plan': ['glm-5.3', 'glm-5.3-flash'],
+  //   限制；其余 8 个订阅是否覆盖**未验证**（见设计文档 §9 的待实测清单）。
+  'coding-plan': ['glm-5.4', 'glm-5.3', 'glm-5.3-flash'],
 }
 
 /** 该凭据能否走这条通道。 */

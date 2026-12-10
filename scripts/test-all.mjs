@@ -50,6 +50,15 @@ const suites = [
   ['sanitize', 'sanitize-test.mjs', []],
   ['feed', 'feed-test.mjs', []],
   ['picks', 'picks-test.mjs', []],
+  // Locks the buddy policy-rejection predicate: wordings that must rotate accounts
+  // (11140, safety review) and shapes that must not (channel check, malformed, rate limit).
+  ['buddy-policy', 'buddy-policy-test.mjs', []],
+  // Locks the gateway-fingerprint neutraliser: the literal two-sentence construct that
+  // makes Tencent's domestic gateway answer 400/11128 before producing any token.
+  ['buddy-fingerprint', 'buddy-fingerprint-test.mjs', []],
+  // Locks Qoder quota classification: 110 (legacy) and 112 (current, body carries only
+  // `pricingUrl`) must both mark the account and rotate, instead of surfacing as a raw error.
+  ['qoder-quota', 'qoder-quota-test.mjs', []],
   ['picks-ui', 'picks-ui-test.mjs', []],
   ['stat-bucket-ui', 'stat-bucket-ui-test.mjs', []],
   ['free-pool', 'free-pool-test.mjs', []],
@@ -79,6 +88,12 @@ const suites = [
   ['auto-checkin-tick', 'auto-checkin-tick-test.mjs', []],
   ['channel-source', 'channel-pack-test.mjs', ['--source', '--channels-only']],
   ['channel-network', 'channel-network-test.mjs', []],
+  // ZCode 模型目录：打包产物与源码各跑一遍（源码模式另含官方 release 解析的边界）。
+  ['zcode-model-catalog', 'zcode-model-catalog-test.mjs', []],
+  ['zcode-model-catalog-source', 'zcode-model-catalog-test.mjs', ['--source']],
+  // ZCode 客户端准入：现行版本头 / 身份块前缀 / 会话头，以及「200 + JSON 静默应答」的识别（同样各跑一遍）。
+  ['zcode-client-admission', 'zcode-client-admission-test.mjs', []],
+  ['zcode-client-admission-source', 'zcode-client-admission-test.mjs', ['--source']],
   ['channel-credits-rpc', 'channel-credits-rpc-test.mjs', []],
   ['channel-credits-ui', 'channel-credits-ui-test.mjs', []],
   ['channel-model-actions', 'channel-model-actions-test.mjs', []],

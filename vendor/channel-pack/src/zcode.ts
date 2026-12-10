@@ -105,7 +105,13 @@ export interface ZcodeCredential {
    * **取不到合法前缀时不设该字段**（宁可不显示，也不猜）。
    */
   phone?: string
-  /** 客户端版本，随请求头下发（`X-ZCode-App-Version` / `User-Agent`）。 */
+  /**
+   * 登录时记下的客户端版本（当时 `ZCODE_APP_VERSION_FALLBACK` 的快照）。
+   *
+   * ⚠ **只作排查用，不再随请求头下发**：老账号凭据里恒为登录那天的版本，
+   * 而上游自 2026-11 下旬起按**现行**版本做准入（旧版本号被静默拒绝，
+   * 见 `zcode-identity.ts` 文件头）。请求头一律用 {@link ZCODE_APP_VERSION_FALLBACK}。
+   */
   app_version?: string
   /**
    * 凭据来源。
@@ -144,8 +150,17 @@ export function phoneFromUserId(userId: string | undefined): string | undefined 
   return `${head.slice(0, 3)}****${head.slice(-4)}`
 }
 
-/** 客户端版本的兜底值（请求头 `X-ZCode-App-Version` 用）。 */
-export const ZCODE_APP_VERSION_FALLBACK = '3.14.3'
+/**
+ * 对外声明的客户端版本：`X-ZCode-App-Version` / `User-Agent`，以及登录时写进凭据的
+ * `app_version`。
+ *
+ * ⚠ **它是上游的准入材料之一**（2026-12-05 查实，上游 issue #959 / #994）：模型请求
+ * 声明的版本过旧时，上游回 `200 + {"code":0}` 的 JSON 应答、不把请求转给模型。
+ * 故必须跟**现行官方客户端**的版本走 —— 官方再升级导致再次被拒时，改这里即可
+ * （两种被拒形态的区分见 `zcode-identity.ts` 文件头）。
+ * 值取自本机官方客户端的 `app_version`（`~/.zcode/v2/logs` 的 `app_version=` 字段）。
+ */
+export const ZCODE_APP_VERSION_FALLBACK = '4.1.2'
 
 /**
  * 凭据是否「够用」。

@@ -201,8 +201,24 @@ export interface ZcodeProduct {
  * ```json
  * { "path": ["output_config", "effort"], "value": "low" | "high" | "max" }
  * ```
+ *
+ * ⚠ `GLM-5.4` **不在** `builtinModels` 里 —— 它的值抄自官方内置 release
+ * （`client/configs` 的 `builtin_provider_config_json`，revision 52，2026-12-04）的
+ * `modelRules` 叠加结果；正常情况下目录走远端，这里只是远端不可用时的兜底。
  */
 const ZCODE_FALLBACK_MODELS: readonly ZcodeFallbackModel[] = [
+  {
+    id: 'GLM-5.4',
+    name: 'GLM-5.4',
+    // 官方 release：`(?:.*/)?glm[^/]*` 给 1000000，后面的 `.*glm-5\.4.*` 改成 500000。
+    contextWindow: 500_000,
+    maxTokens: 128_000,
+    // 官方 release 的 `inputFormat.supportsImage`（命中 `.*` 与 `(?:.*/)?glm[^/]*`）。
+    supportsImage: true,
+    // 官方 release 的 `reasoningLevel.values`；默认档位取其末项（官方 createModelCatalogPort 的做法）。
+    reasoningLevels: ['low', 'high', 'max'],
+    defaultReasoningLevel: 'max',
+  },
   {
     id: 'GLM-5.3-Flash',
     name: 'GLM-5.3-Flash',

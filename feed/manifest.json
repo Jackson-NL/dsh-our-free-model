@@ -1,9 +1,14 @@
 {
-  "version": "2.8.0",
+  "version": "2.8.1",
   "base": "../",
   "publishedAt": "2026-11-04T02:28:42.678Z",
   "notes": "",
   "files": [
+    {
+      "path": "LICENSE",
+      "size": 1068,
+      "sha256": "4d5f97c83545b2159926df06d3210a266d2b7f900e27f7b3e8e576caf753e828"
+    },
     {
       "path": "adapter/dsh-llm.d.ts",
       "size": 431,
@@ -16,8 +21,8 @@
     },
     {
       "path": "client.js",
-      "size": 566288,
-      "sha256": "50fde567b5df46eb92546f1a251f91d0c4cb9af9b4b255e8f7369627b492859a"
+      "size": 567352,
+      "sha256": "8b8c92de075532c69375f31dd70d07fb66b32253ebb9eb06843d65565236cfad"
     },
     {
       "path": "cordis.patch.yml",
@@ -35,11 +40,6 @@
       "sha256": "62ae7ac1aa7b66df5b621d8333dacab5555a376488604524ac0a9fc03b0cc6d7"
     },
     {
-      "path": "LICENSE",
-      "size": 1068,
-      "sha256": "4d5f97c83545b2159926df06d3210a266d2b7f900e27f7b3e8e576caf753e828"
-    },
-    {
       "path": "locale/en.json",
       "size": 276,
       "sha256": "c088b91c21037d9a3de0b1752b3744214f92427f5c1f31e0ef53de31bb876c04"
@@ -51,8 +51,8 @@
     },
     {
       "path": "package.json",
-      "size": 5110,
-      "sha256": "5438b75fa1835d7e69aa41480468280c9e42ac6fc7697fefa91f43432a016417"
+      "size": 5165,
+      "sha256": "2c13ed912e30864c7516715e510e9d11f82b4c1a49cc53de8d2a733b62214959"
     },
     {
       "path": "src/adapter.js",
@@ -106,8 +106,8 @@
     },
     {
       "path": "src/disclaimer.js",
-      "size": 4069,
-      "sha256": "d15a828e4e0d29fbf82e3d309148bc7eee5e335abdf348727cd85be353d9f925"
+      "size": 4192,
+      "sha256": "9975be0af9afe927427a30a3968dcee8beebccfa1eb6715f2a21878fe22d173b"
     },
     {
       "path": "src/eac-login.js",
@@ -231,8 +231,8 @@
     },
     {
       "path": "src/magpie-policy.js",
-      "size": 12029,
-      "sha256": "473e18eaa8364feead26bc295932542f8602e95934630bedac29c60aa124de0a"
+      "size": 11747,
+      "sha256": "1dc43343baffca844924d2ee927a551ce12b11a40b5369a3e240796318f6e10e"
     },
     {
       "path": "src/messages.js",
@@ -366,18 +366,13 @@
     },
     {
       "path": "vendor/channel-pack/pack.js",
-      "size": 2847080,
-      "sha256": "9d48c3b718814ecbb55e7b940806e0677cec7a1df5b493721b6c9c120e45effd"
+      "size": 2990388,
+      "sha256": "60527f32b2c9116deb4e074ab008a6d698e34085fe696f7b88fa501d54ecdf91"
     },
     {
       "path": "vendor/channel-pack/qoder-auth-wasm.wasm",
       "size": 298606,
       "sha256": "6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d"
-    },
-    {
-      "path": "vendor/magpie/engine.json",
-      "size": 8986,
-      "sha256": "c5cbe4b5aa52b928bcc8df119b000cd339f0045bef4134076b9cc8d51025b736"
     },
     {
       "path": "vendor/magpie/LICENSE",
@@ -388,6 +383,11 @@
       "path": "vendor/magpie/NOTICE.md",
       "size": 123429,
       "sha256": "579832a2d994b73f0431e062c93d9358550e00701acf7f58c6fa5d3293551a11"
+    },
+    {
+      "path": "vendor/magpie/engine.json",
+      "size": 8986,
+      "sha256": "c5cbe4b5aa52b928bcc8df119b000cd339f0045bef4134076b9cc8d51025b736"
     }
   ],
   "signature": "sm3eUAAiM19oMmRn0DPMZGtPbOgJaxuvSgX39cqRrKh19B0jmwWtriY73nAOY445JgtIX6rkx6ZG2Td6ib/GAQ=="

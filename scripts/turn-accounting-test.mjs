@@ -142,9 +142,12 @@ await check('recordTurn accumulates one row per call', () => {
   assert.equal(state.logical.models['combo:mix'].turns, 2)
 })
 
-await check('the disclaimer names both excluded channels and stays versioned', () => {
+await check('the disclaimer names the excluded channel and stays versioned', () => {
   assert.equal(DISCLAIMER.version, DISCLAIMER_VERSION)
-  assert.ok(EXCLUDED_CHANNELS.some(name => /WorkBuddy/i.test(name)), 'WorkBuddy is named')
+  // WorkBuddy ships from vendored source in this build, so it must no longer be
+  // named as excluded; Huawei Cloud still is.
+  assert.equal(EXCLUDED_CHANNELS.some(name => /WorkBuddy|CodeBuddy/i.test(name)), false,
+    'WorkBuddy is no longer named as excluded')
   assert.ok(EXCLUDED_CHANNELS.some(name => /Huawei/i.test(name)), 'Huawei Cloud is named')
   const copy = JSON.stringify(DISCLAIMER)
   assert.match(copy, /个人学习/, 'the project describes itself as personal study')

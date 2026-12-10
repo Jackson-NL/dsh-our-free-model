@@ -30,6 +30,13 @@ import {
   setGatewayDesiredEnabled,
 } from './openai-gateway/runtime.js'
 import type { LobsteraiAuth } from './lobsterai-auth.js'
+import type { BuddyAuth } from './buddy-auth.js'
+import { buddyExpiringWindowDays } from './buddy-balance-rank.js'
+import { decorateLoginUrl, fetchAuthState, runBuddyLoginFlow } from './buddy-oauth.js'
+import { credentialExpiresAtMs } from './buddy.js'
+import type { BuddyCredential } from './buddy.js'
+import { CODEBUDDY, WORKBUDDY, productById, type BuddyProduct } from './buddy-product.js'
+import { claimDailyCheckin, fetchCheckinStatus, fetchCreditBalance } from './buddy-credits.js'
 import type { QoderAuth } from './qoder-auth.js'
 import type { TraeAuth } from './trae-auth.js'
 import type { ClineAuth } from './cline-auth.js'
@@ -280,6 +287,16 @@ function parseLobsteraiCredential(raw: string): LobsteraiCredential | undefined 
     return typeof parsed === 'object' && parsed !== null && typeof parsed.access_token === 'string'
       ? parsed
       : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 解析 Buddy 凭据 JSON；解析失败返回 undefined。 */
+function parseBuddyCredential(raw: string): BuddyCredential | undefined {
+  try {
+    const parsed = JSON.parse(raw) as BuddyCredential
+    return parsed && typeof parsed === 'object' ? parsed : undefined
   } catch {
     return undefined
   }
@@ -741,6 +758,8 @@ export interface ChannelPackRpcConfig {
 export function registerChannelPackRpc(
   ctx: Context,
   pool: AccountPool,
+  buddy: BuddyAuth,
+  workbuddy: BuddyAuth,
   lobsterai: LobsteraiAuth,
   qoder: QoderAuth,
   /** Qoder **中国版**实例（与 `qoder` 同协议、不同 product；RPC 分支按注册表分派）。 */
@@ -773,7 +792,7 @@ export function registerChannelPackRpc(
 ): void {
   ctx.inject(['connection'], (connectionCtx) => {
     registerChannelPackEndpoints(
-      connectionCtx as Context, pool, lobsterai,
+      connectionCtx as Context, pool, buddy, workbuddy, lobsterai,
       qoder, qoderCn, trae, cline, loomy, raccoon, minimax, zcode, gemini, modelAdapters, config,
     )
   })
@@ -874,6 +893,8 @@ async function fullCatalogIds(
 function registerChannelPackEndpoints(
   ctx: Context,
   pool: AccountPool,
+  buddy: BuddyAuth,
+  workbuddy: BuddyAuth,
   lobsterai: LobsteraiAuth,
   qoder: QoderAuth,
   qoderCn: QoderAuth,
@@ -1289,7 +1310,62 @@ function registerChannelPackEndpoints(
         const id = `${provider}-${shortId()}`
         const suffix = shortId().toUpperCase()
         const refName = `${provider.toUpperCase()}_ACCOUNT_${suffix}`
-if (provider === LOBSTERAI.id) {
+
+          if (provider === CODEBUDDY.id || provider === WORKBUDDY.id) {
+            // CodeBuddy 系（buddy / workbuddy）共用两步登录：**只取 loginUrl 与
+            // state 立即返回**，后台用同一个 state 异步跑完整登录流程。
+            //
+            // ⚠️ 取 auth state 这一步是真实网络请求（腾讯 auth-state 端点）。
+            // 它失败时报明确原因，而不是让整条 `account.create` 回落成泛化错误
+            // —— 后者在界面上表现为「添加账号」直接失败，连登录页都打不开。
+            // 两者的差异（platform、登录 URL 附加参数、X-Product-Code、
+            // User-Agent）全部由 BuddyProduct 承载，流程不写两份。
+            const product = productById(provider)
+            if (product === undefined) {
+              return { ok: false, error: { code: 'unknown-provider', message: `Unknown provider ${provider}` } }
+            }
+            let state: string
+            let authUrl: string
+            try {
+              const authState = await fetchAuthState(undefined, undefined, product)
+              state = authState.state
+              // WorkBuddy 的登录 URL 需要追加 version 与 loginSessionId。
+              authUrl = decorateLoginUrl(authState.authUrl, product)
+            } catch (error) {
+              const reason = error instanceof Error ? error.message : String(error)
+              throw new Error(`无法获取 ${product.displayName} 登录地址（Host 网络请求失败）：${reason}`)
+            }
+            const ref = credentialRef(refName)
+            // 先落一个**启用但无凭据**的占位条目，客户端 `login.poll` 才检测得到。
+            await pool.addAccount({
+              id,
+              provider: product.id,
+              nickname: id,
+              enabled: true,
+              credentialRef: refName,
+              refreshable: false,
+              createdAt: Date.now(),
+            })
+            // 后台异步执行完整登录流程，用的是同一个 state。
+            runBuddyLoginFlow({ openBrowser: () => {}, state, product }).then(async (flow) => {
+              await ctx.credentials.set(ref, flow.access)
+              // 续期定时器归属该产品自己的服务实例。
+              ;(product.id === CODEBUDDY.id ? buddy : workbuddy).scheduleRefresh()
+              const credential = parseBuddyCredential(flow.access)
+              await pool.updateAccount(id, {
+                nickname: credential?.nickname ?? id,
+                // Buddy 的 `expires_at` 是字符串形式的毫秒时间戳，必须用
+                // `credentialExpiresAtMs` 解析（`Date.parse` 对纯数字串得到 NaN）。
+                expiresAt: credential ? credentialExpiresAtMs(credential) : undefined,
+                refreshable: Boolean(credential?.refresh_token),
+              })
+            }).catch((err) => {
+              ctx.logger?.warn?.(`[channel-pack] background ${product.id} login failed for ${id}: ${err}`)
+              // 登录失败必须移除占位条目，否则留下一个无凭据的幽灵账号。
+              void pool.removeAccount(id).catch(() => {})
+            })
+            return { ok: true, value: { accountId: id, loginUrl: authUrl } }
+          } else if (provider === LOBSTERAI.id) {
 
           const started = await lobsterai.startLogin({ refName })
           await pool.addAccount({
@@ -1822,6 +1898,12 @@ if (provider === LOBSTERAI.id) {
           switch (entry.provider) {
             case LOBSTERAI.id:
               await lobsterai.refreshAccountCredential(entry.credentialRef, pool, entry.id)
+              break
+            case CODEBUDDY.id:
+              await buddy.refreshAccountCredential(entry.credentialRef, pool, entry.id)
+              break
+            case WORKBUDDY.id:
+              await workbuddy.refreshAccountCredential(entry.credentialRef, pool, entry.id)
               break
             case QODER.id:
             case QODER_CN.id:
@@ -2358,6 +2440,28 @@ if (provider === LOBSTERAI.id) {
             } satisfies RpcCreditsStatusResponse,
           }
         }
+        if (req.provider === CODEBUDDY.id || req.provider === WORKBUDDY.id) {
+          const product = productById(req.provider)
+          if (product === undefined) return { ok: false, error: { code: 'bad-request', message: `unknown provider: ${req.provider}` } }
+          const accounts = await pool.listAccounts(req.provider)
+          const value = await collectCreditsStatus<BuddyCredential, BuddyProduct>(accounts, product, {
+            resolve: (ref) => ctx.credentials.resolve(ref),
+            fetchStatus: (credential, selectedProduct) => fetchCheckinStatus(credential, selectedProduct),
+            warn: (msg) => ctx.logger?.warn?.(msg),
+          })
+          return { ok: true, value: { accounts: value } satisfies RpcCreditsStatusResponse }
+        }
+        if (req.provider === CODEBUDDY.id || req.provider === WORKBUDDY.id) {
+          const product = productById(req.provider)
+          if (product === undefined) return { ok: false, error: { code: 'bad-request', message: `unknown provider: ${req.provider}` } }
+          const accounts = await pool.listAccounts(req.provider)
+          const value = await collectCreditsStatus<BuddyCredential, BuddyProduct>(accounts, product, {
+            resolve: (ref) => ctx.credentials.resolve(ref),
+            fetchStatus: (credential, selectedProduct) => fetchCheckinStatus(credential, selectedProduct),
+            warn: (msg) => ctx.logger?.warn?.(msg),
+          })
+          return { ok: true, value: { accounts: value } satisfies RpcCreditsStatusResponse }
+        }
         if (req.provider === MINIMAX.id) {
           // ⚠️ MiniMax **有**独立的签到状态端点（`/minimax-cloud/api/v1/signin/status`），
           // 与 LobsterAI/TRAE/Cline 那几个「如实返回 null」的 provider 不同 ——
@@ -2395,6 +2499,17 @@ if (provider === LOBSTERAI.id) {
             resolve: (ref) => ctx.credentials.resolve(ref),
             claim: (credential) => claimQoderDailyCheckin(credential, product),
             precheckStatus: false,
+            warn: (msg) => ctx.logger?.warn?.(msg),
+          })
+          return { ok: true, value: value satisfies RpcCreditsClaimAllResponse }
+        }
+        if (req.provider === CODEBUDDY.id || req.provider === WORKBUDDY.id) {
+          const product = productById(req.provider)
+          if (product === undefined) return { ok: false, error: { code: 'bad-request', message: `unknown provider: ${req.provider}` } }
+          const value = await collectClaimResults<BuddyCredential, BuddyProduct>(accounts, product, {
+            resolve: (ref) => ctx.credentials.resolve(ref),
+            fetchStatus: (credential, selectedProduct) => fetchCheckinStatus(credential, selectedProduct),
+            claim: (credential, selectedProduct) => claimDailyCheckin(credential, selectedProduct),
             warn: (msg) => ctx.logger?.warn?.(msg),
           })
           return { ok: true, value: value satisfies RpcCreditsClaimAllResponse }
@@ -2729,6 +2844,19 @@ if (provider === LOBSTERAI.id) {
               accounts: values,
               windowDays: creditExpiringWindowDays(),
             } satisfies RpcCreditsBalancesResponse,
+          }
+        }
+        if (req.provider === CODEBUDDY.id || req.provider === WORKBUDDY.id) {
+          const product = productById(req.provider)
+          if (product === undefined) return { ok: false, error: { code: 'bad-request', message: `unknown provider: ${req.provider}` } }
+          const values = await collectCreditBalances<BuddyCredential, BuddyProduct>(accounts, product, {
+            resolve: (ref) => ctx.credentials.resolve(ref),
+            fetchBalance: (credential, selectedProduct) => fetchCreditBalance(credential, selectedProduct),
+            warn: (msg) => ctx.logger?.warn?.(msg),
+          })
+          return {
+            ok: true,
+            value: { accounts: values, windowDays: buddyExpiringWindowDays() } satisfies RpcCreditsBalancesResponse,
           }
         }
         if (req.provider === MINIMAX.id) {

@@ -12,21 +12,27 @@ import { checkQueuedResponse, ModelQueuedError } from './model-queue.js'
  * | 凭据来源 | **只有插件自己的 OAuth 流程**（⚠ 2026-10-05 起**不再**读取本机 ZCode 客户端数据，见 `zcode.ts` 文件头） | 浏览器登录拿 token |
  * | 协议 | **Anthropic Messages**（非 OpenAI） | 其余多为 OpenAI 兼容 |
  * | 验证前置 | **按需**产出阿里云 captcha（索要时才产，稳态一次约 0.4–0.5 秒） | 无 |
- * | 请求体准入 | **必须带官方身份块**（否则 405 + `3012`） | 无 |
+ * | 请求体准入 | **必须带现行官方身份块**，且请求头要声明**现行**客户端版本（身份块过旧 → 405 + `3012`；版本过旧 → `200 + {"code":0}` 静默应答） | 无 |
  * | 续期 | 无（静态凭据） | 多数有 refresh_token |
  *
- * ## 三个必须真的做到的点
+ * ## 四个必须真的做到的点
  *
  * 1. **`system` 必须带官方身份块** —— 缺了上游回 `3012 unusual activity`
  *    （HTTP **405**；实测矩阵见 `zcode-identity.ts`）。且这是**请求体内容**层面的判据，
  *    与 HTTP 头、运行时、请求频率、多轮历史、`tools` 都无关
  *    （2026-10-03 逐项排除，见 README 的「3012」章节）。
+ *    ⚠ 2026-12-05 起前缀还必须是**现行**版本的那一句，并与声明的客户端版本配套
+ *    （见 `zcode-identity.ts` 文件头）。
  * 2. **首轮 user 消息带 `<system-reminder>` 日期块** —— 官方如此，照发。
  *    ⚠ **但它不是 3012 的判据**（去掉照样 200）；桥侧源码当年称它是
  *    「3012 的最后一个开关」，2026-10-03 实测已推翻。
  * 3. **`tools` 必须真的下发**（转成 Anthropic 的扁平 `input_schema` 形态）——
  *    Qoder 与 TRAE 都因漏发而让模型在正文里臆造 XML 工具调用、harness
  *    认不出 → 任务终止。
+ * 4. **客户端版本与会话头必须跟现行官方客户端一致**（2026-12-05，上游 issue #959 / #994）——
+ *    版本取 `ZCODE_APP_VERSION_FALLBACK`，来源头见 `zcode-upstream.ts` 的 `buildZcodeHeaders`，
+ *    会话头与 `metadata.user_id` 见 `zcode-session.ts`。版本过旧时上游**不报错**：
+ *    回 `200 + {"code":0}` 的 JSON 应答且不把请求转给模型，由 `isZcodeSilentAck` 识别。
  *
  * ## ⚠ captcha 是**按需**索要的；索要时**不能复用**
  *
@@ -79,6 +85,12 @@ import {
   buildZcodeSystemBlocks,
   withContextPrefix,
 } from './zcode-identity.js'
+import {
+  buildZcodeAttributionHeaders,
+  firstUserText,
+  zcodeRequestMetadata,
+  zcodeSessionId,
+} from './zcode-session.js'
 import {
   consumeAnthropicSse,
   toAnthropicMessages,
@@ -748,18 +760,26 @@ export class ZcodeAdapter extends LlmAdapter {
      *
      * ⚠ 这一段**只依赖 messages / system / model**，与 captcha、凭据都无关 ——
      * 故提到重试循环**之外**只构建一次，重试与切号时复用同一份 body。
+     * 例外只有 `metadata`（会话归属，按当前凭据的 `device_mid` 算），它在内层循环里逐发重写。
      * 「**需要验证时**每轮必须新产」的只有 captcha 与依赖它的 headers
      * （见下面的双层循环）；不需要验证时一发都不产。
      *
-     * ⚠ 三个必须做对的点：
-     *   - `system` 是顶层块数组，且第一块必须是官方 `cliPrefix`
-     *     （**唯一**的 3012 判据；缺了回 405 + 3012）
+     * ⚠ 必须做对的点：
+     *   - `system` 是顶层块数组，且第一块必须是**现行**官方 `cliPrefix`
+     *     （缺了回 405 + `3012`；与声明的客户端版本不配套也会 3012，
+     *     版本过旧则是 `200 + {"code":0}` 静默应答 —— 见 `zcode-identity.ts` 文件头）
      *   - 首轮 user 消息带 `<system-reminder>` 日期块（官方如此，
      *     但实测**不是** 3012 的判据 —— 见 `zcode-identity.ts` 头注释）
      *   - `tools` 是**扁平** `input_schema` 形态（不是 OpenAI 的嵌套 `function`）
      */
     const wire = serializeMessages(options.messages, imageUrls)
-    const messages = withContextPrefix(toAnthropicMessages(wire))
+    const anthropicMessages = toAnthropicMessages(wire)
+    /**
+     * ★ 会话号的种子 = **首条 user 消息的文本**，必须在插日期块**之前**取
+     * （日期块按天变，算进去会话号每天都会变）。会话头与 `metadata` 见 `zcode-session.ts`。
+     */
+    const sessionSeed = firstUserText(anthropicMessages)
+    const messages = withContextPrefix(anthropicMessages)
     const system = buildZcodeSystemBlocks(options.system, {
       cwd: process.cwd(),
       provider: this.product.id,
@@ -852,6 +872,9 @@ export class ZcodeAdapter extends LlmAdapter {
      * | **内层** | `3009` 并发限流 | 退避后重发（**需要** captcha 时换新 param） | 等一下就能过；旧 param 已消费 |
      * | **外层** | `1005`/`1113` 额度用尽 | **标记该账号 + 换下一个账号** | 确定性错误，重试无意义 |
      * | **外层** | 秒回空（`<3s` + 无内容） | 同上（无权益） | 那边的实测：秒回空 = 实例拿不到该模型的鉴权材料 |
+     *
+     * ⚠ 「`200 + JSON {"code":0}`」**不是**秒回空 —— 那是客户端准入被拒（请求根本没到模型），
+     * 在内层循环里就按 `PERMISSION` 抛出，不切号、不标记（见 `isZcodeSilentAck`）。
      *
      * ⚠ **需要 captcha 时，重试前必须重新 mint** —— captcha param 是一次性的，
      * 沿用旧的必得 `3007`（那边的注释把这个记为「第二轮修正」的坑）。
@@ -976,9 +999,18 @@ export class ZcodeAdapter extends LlmAdapter {
          * 这里保持"有 param 就带上"的既有语义。
          */
         const requestChannel = resolveChannelFor(credential, options.model)
+        /**
+         * ★ **会话归属**（`X-Session-Id` 等 + `metadata.user_id`）按**当前凭据**算：
+         * 切号后 `device_mid` 变了，会话号与 `metadata` 必须跟着换账号 —— 故放在内层循环里
+         * 逐发重算；三个逐请求 id 也本来就必须每发都是新的。见 `zcode-session.ts`。
+         */
+        const sessionId = zcodeSessionId(credential.device_mid, sessionSeed)
+        const attributionHeaders = buildZcodeAttributionHeaders(sessionId)
+        body.metadata = zcodeRequestMetadata(credential.device_mid, sessionId)
         const channelRequest = buildChannelRequest(credential, requestChannel, JSON.stringify(body))
         const headers = {
           ...channelRequest.headers,
+          ...attributionHeaders,
           ...(captchaParam === undefined
             ? {}
             : {
@@ -1029,6 +1061,8 @@ export class ZcodeAdapter extends LlmAdapter {
          */
         const headersMs = Date.now() - upstreamStartedAt
         if (response.ok) {
+          // ⚠ 先拆掉「200 + JSON 静默应答」（客户端准入被拒）：它长得像成功，其实没有出流。
+          response = await this.rejectZcodeSilentAck(response, options.model, activeAccountId)
           noteZcodeRequestOk(activeAccountId, Date.now())
           if (captchaParam === undefined) {
             // 不带也成功 ⇒ 上游当前不要验证，清掉记忆回到最省路径。
@@ -1104,7 +1138,7 @@ export class ZcodeAdapter extends LlmAdapter {
             const otherRequest = buildChannelRequest(credential, other, JSON.stringify(body))
             const otherResponse = await this.sendUpstream({
               url: otherRequest.url,
-              headers: otherRequest.headers,
+              headers: { ...otherRequest.headers, ...attributionHeaders },
               body,
               signal: controller.signal,
               userSignal: options.signal,
@@ -1113,7 +1147,8 @@ export class ZcodeAdapter extends LlmAdapter {
             })
             if (otherResponse.ok) {
               // 换腿成功 ⇒ 把它当作本轮的正式响应继续往下走（读流 / usage）
-              response = otherResponse
+              //   ⚠ 同样先拆静默应答：订阅腿与积分腿是同一套客户端准入。
+              response = await this.rejectZcodeSilentAck(otherResponse, options.model, activeAccountId)
               break
             }
             // 换腿也失败 ⇒ 落回原有错误处理（用**原**通道的 status/text，
@@ -1191,7 +1226,7 @@ export class ZcodeAdapter extends LlmAdapter {
          *
          * `body.system` / `body.messages` 就是**即将发出去**的那份（重试与
          * 切号都复用同一份），故诊断到的是**线上形态**。真出现「身份块没进去」
-         * 时它会显示 0 字符 —— 而不是显示常量里的 2898 把问题盖住。
+         * 时它会显示 0 字符 —— 而不是显示常量里的 2893 把问题盖住。
          *
          * ⚠ 上面的 {@link noteZcodeRequestFailed} 已经把本次算作一次失败，
          * 故这里诊断到的「失败 N」含本次，这是有意的（用户看到的就是当次）。
@@ -1467,6 +1502,75 @@ export class ZcodeAdapter extends LlmAdapter {
   }
 
   /**
+   * 拆掉上游「客户端准入被拒」的**静默形态**；其余响应原样放行。
+   *
+   * ## 形态（上游 issue #959 / #994 实测）
+   *
+   * 声明的客户端版本过旧时，上游对 `stream: true` 的模型请求回 **HTTP 200 + JSON 应答
+   * `{"code":0,"msg":"","logid":"…"}`** —— 一个 SSE 事件都没有，请求没有转给模型。
+   *
+   * ## 为什么必须在读流之前拦（真实缺陷，2026-12-05）
+   *
+   * 这个应答 `response.ok` 为真，却没有任何 `data:` 帧。不拦的话它会一路走到 SSE 消费器，
+   * 被 {@link isFastEntitlementMiss} 当成「秒回空 = 额度用尽」：文案把用户引向等额度 /
+   * 换账号（都无效），还会给**完全可用**的账号打上当日限额标记 ——
+   * 用户实测：同一账号在官方客户端里 GLM-5.4 额度充足，插件里却报「额度已用尽」。
+   *
+   * ## 处置
+   *
+   * - 记一次失败（与其它非 2xx 一致），抛**不可重试**的 `PERMISSION`（不在 harness 的
+   *   `DEFAULT_RETRYABLE_CODES` 里）：同一客户端形态换哪个账号都一样，重试只是白撞。
+   * - **不**调用 {@link switchAccountOnQuota}：那是给「账号 × 模型」维度的额度问题用的。
+   *
+   * ## ⚠ 正常出流不受影响
+   *
+   * `text/event-stream` 响应**不读体**（读了流就没了）。只有非 SSE 的 200 才看一眼正文开头。
+   *
+   * ## ⚠⚠ 看过之后，其余响应必须**原样**交给后续路径（真实回归，2026-12-05）
+   *
+   * 初版是 `response.text()` 读完整正文再装回一个新 `Response`，并把读流错误吞成空串。
+   * 这打断了 {@link checkQueuedResponse}：它对 `200 + application/json` 的响应体是
+   * 「边流边解析」，排队错误（`ModelQueuedError`）要到**读流时**才抛。错误被吞掉之后，
+   * 一个**排队**应答变成零帧空流，被当成「秒回空 = 额度用尽」去给可用账号打当日限额标记
+   * （`channel-queue-rotation-test.mjs` 的 zcode 段当场挂掉）。
+   *
+   * 故改成「**分叉预览**」：`tee()` 出一条预览支流，**只读到能判定为止**——
+   *
+   * - 开头不是 `{` ⇒ 不可能是这个 JSON 应答，立即放行（被错标成 JSON 的 SSE 流
+   *   因此**不延迟首帧**，之后照常逐帧出流）；
+   * - 前缀已是完整 JSON ⇒ 是 / 不是，就此定论；
+   * - 超过 {@link ZCODE_SILENT_ACK_SCAN_LIMIT} 仍无结论 ⇒ 放行。
+   *
+   * 判定后取消预览支流，正文由另一条支流交给 SSE 消费器。预览期间读到的错误
+   * （排队、中断、传输错误）同样留在那条支流上，由**既有路径按原样**处置 ——
+   * 这里不吞、不翻译。
+   */
+  private async rejectZcodeSilentAck(
+    response: Response,
+    model: string,
+    activeAccountId: string | undefined,
+  ): Promise<Response> {
+    if (response.body === null || /event-stream/i.test(response.headers.get('content-type') ?? '')) {
+      return response
+    }
+    const [preview, rest] = response.body.tee()
+    let silent: boolean
+    try {
+      silent = await previewIsZcodeSilentAck(preview)
+    } finally {
+      // ⚠ **不能 `await`**：`tee()` 的单条支流 `cancel()` 要等两条支流都被取消（或源流结束）才落定，
+      // 而另一条此刻正要交给 SSE 消费器 —— 等它等于自己卡死自己（写回归测试时实测到了）。
+      // 取消本身是同步生效的（此后源流只由另一条支流驱动）；可能以源流的错误拒绝，故接住。
+      void preview.cancel().catch(() => {})
+    }
+    if (silent) {
+      noteZcodeRequestFailed(activeAccountId)
+      throw new LlmError(zcodeClientRejectedMessage(model), 'PERMISSION', { status: response.status })
+    }
+    return new Response(rest, response)
+  }
+
+  /**
    * 释放自建的浏览器（由 `index.ts` 的 cleanup 调用）。
    *
    * ## ⚠ 这里**不再**放内部载体的需求位（有意为之，不是漏了）
@@ -1572,6 +1676,95 @@ export function zcodeEntitlementErrorMessage(model: string, attemptedAccounts: n
     `（上游返回 200 但没有任何内容，请求未送达模型）${tried}。` +
     '请等待免费额度重置（按自然日结算）、改用其它模型，' +
     '或在 Channel Pack 的 ZCode 面板添加账号。'
+  )
+}
+
+/**
+ * 上游「客户端准入被拒」的静默应答：正文是 JSON 对象且 `code === 0`。
+ *
+ * 实测形状（上游 issue #959 / #994）：`{"code":0,"msg":"","logid":"…"}`，HTTP 200、
+ * `Content-Type: application/json`，没有任何流式事件 —— 请求没有被转给模型。
+ *
+ * ⚠ 判据故意**窄**：只认这一个形状。其它 200 + 空内容的形态（`text/event-stream` 零帧、
+ * 空 body）仍由「秒回空」那条路处理，语义不变。
+ * ⚠ 非流式的 Anthropic 消息（`{"type":"message",…}`）没有 `code` 字段，不会被误认。
+ */
+export function isZcodeSilentAck(text: string): boolean {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return false
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false
+  return (parsed as { code?: unknown }).code === 0
+}
+
+/**
+ * 预览静默应答时最多看多少**字符**的正文开头。
+ *
+ * 实测应答不足 100 字符；取 64 KiB 是与 `checkQueuedResponse` 的前缀上限同值 ——
+ * 超过它还没定论（开头是 `{` 却一直不是完整 JSON）就当「不是」，放行给后续路径。
+ */
+const ZCODE_SILENT_ACK_SCAN_LIMIT = 65_536
+
+/**
+ * 在响应体的一条支流上判断是不是{@link isZcodeSilentAck 静默应答}，**只读到能判定为止**。
+ *
+ * 判定规则见 {@link ZcodeAdapter.rejectZcodeSilentAck}。⚠ **读流出错一律返回 `false`**：
+ * 错误（排队、中断、传输错误）同时留在另一条支流上，必须由后续路径按原样处置 ——
+ * 这里既不吞掉它，也不替它下「是不是静默应答」的结论。
+ */
+async function previewIsZcodeSilentAck(body: ReadableStream<Uint8Array>): Promise<boolean> {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return isZcodeSilentAck(text)
+      text += decoder.decode(value, { stream: true })
+      // 开头不是 `{` ⇒ 不是 JSON 对象，不可能变成静默应答（只有空白时还读不出结论，继续读）。
+      const head = text.trimStart()
+      if (head.length > 0 && !head.startsWith('{')) return false
+      if (isZcodeSilentAck(text)) return true
+      // 不是静默应答：要么前缀已是**别的**完整 JSON（就此定论），要么还被分片截断着（继续读）。
+      let complete = false
+      try {
+        JSON.parse(text)
+        complete = true
+      } catch { /* 尚不完整。 */ }
+      if (complete || text.length > ZCODE_SILENT_ACK_SCAN_LIMIT) return false
+    }
+  } catch {
+    return false
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+/**
+ * 「上游没有把请求转给模型」（客户端准入被拒）时的错误文案。
+ *
+ * ## 为什么不能再走额度那条文案
+ *
+ * 这个形态与额度、权益**无关**：同一账号在官方客户端里额度充足。此前它被归到
+ * 「秒回空」，于是文案建议「等额度重置 / 换模型 / 加账号」—— 三条都无效，
+ * 用户只会白等一天再撞一次。
+ *
+ * ## ⚠ 措辞同样不编造
+ *
+ * 被拒的具体是哪一样材料（版本 / 身份块 / 会话头）从应答上看不出来，故只说
+ * 「客户端准入被拒」并列出三项，不断言是哪一个。
+ *
+ * @param model - 请求的模型 id。
+ */
+export function zcodeClientRejectedMessage(model: string): string {
+  return (
+    `zcode: 上游没有把请求转给模型 "${model}"（HTTP 200，但应答的是 JSON {"code":0}，没有任何流式内容）` +
+    ' —— 这是上游对客户端的准入拒绝（客户端版本、身份块或会话头不被接受），不是额度或权益问题：' +
+    '换账号、等额度重置都无效，请不要连续重试；' +
+    '请把 Our Free Model 插件更新到最新版，更新后仍如此请到插件仓库反馈。'
   )
 }
 

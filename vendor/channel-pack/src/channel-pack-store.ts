@@ -337,6 +337,12 @@ class MemoryStore implements ChannelPackStore {
  * 派生用例不校验顺序（恢复顺序由 refs 文件决定），但两者对齐后便于逐项核对。
  */
 const REF_PREFIX_TO_PROVIDER: ReadonlyArray<readonly [string, string]> = [
+  // ⚠️ 第 **四** 次同款坑（2026-11-04）：本次新增 `buddy` / `workbuddy` 两端时同样
+  // 差点漏加本表 —— 症状与历史三次一致：渠道卡在界面上看得见，但一操作就回
+  // 「不支持此渠道。」（`isSupportedProvider` 走的就是本表）。
+  // 两端前缀各自独立：`BUDDY_*` 是国内版，`WORKBUDDY_*` 是国际版。
+  ['BUDDY', 'buddy'],
+  ['WORKBUDDY', 'workbuddy'],
   ['LOBSTERAI', 'lobsterai'],
   ['QODER', 'qoder'],
   ['QODERCN', 'qodercn'],

@@ -87,9 +87,38 @@ export class ModelQueuedError extends LlmError {
  */
 export const BILLING_BUSINESS_CODE = '110'
 
-/** 业务码是否命中**额度用尽**（兼容字符串与数字两种编码）。 */
+/**
+ * 现网额度用尽的业务码（2026-11-07 实测）。
+ *
+ * ## 为什么除 110 之外还要认 112
+ *
+ * 真实报错（国际版账号、dfmodel，UTC+8 23:39）：
+ * ```
+ * qoder: {"pricingUrl":"https://qoder.com/pricing?client=qoder"} (112/model_error)
+ * ```
+ * 报文里**只有** `pricingUrl`、没有任何文字说明；既有判据（业务码 `110` 或文案
+ * `Billing daily count exceeded`）两条都不命中，于是这条额度错误被当成普通错误
+ * 直接抛给用户 —— **既不给账号打标记、也不换号**，下一轮照旧选中同一个已耗尽
+ * 的账号，表现为「额度早就用完了，为什么还在打这个号」。
+ *
+ * 故 112 与 110 语义完全相同（该账号在该模型上当日额度用尽），必须走同一条
+ * 「标记 + 换号」路径。
+ */
+export const BILLING_BUSINESS_CODE_ALT = '112'
+
+/** 业务码是否命中**额度用尽**（兼容字符串、数字，以及 `112/model_error` 形式）。 */
 export function isBillingBusinessCode(code: unknown): boolean {
-  return code === BILLING_BUSINESS_CODE || code === Number(BILLING_BUSINESS_CODE)
+  if (code === BILLING_BUSINESS_CODE || code === Number(BILLING_BUSINESS_CODE)) return true
+  if (code === BILLING_BUSINESS_CODE_ALT || code === Number(BILLING_BUSINESS_CODE_ALT)) return true
+  // 报文里的复合形态（`112/model_error`）：取前导数字段判定。
+  if (typeof code === 'string') {
+    const leading = /^(\d+)/.exec(code.trim())
+    if (leading !== null) {
+      const value = leading[1]
+      return value === BILLING_BUSINESS_CODE || value === BILLING_BUSINESS_CODE_ALT
+    }
+  }
+  return false
 }
 
 /**
@@ -142,6 +171,10 @@ export function nextUtc8DayStartMs(nowMs: number = Date.now()): number {
  */
 export function looksLikeBillingError(text: string): boolean {
   return /billing\s+daily\s+count\s+exceeded|daily\s+count\s+exceeded|billing_error/i.test(text)
+    // 现网 112 的报文形态：**只有** pricingUrl、没有任何文案（实测 2026-11-07）。
+    // 该链接只在「额度用尽、引导升级」时下发，因此是额度语义的等价信号。
+    // 判据仍取窄形态：必须是 `pricingUrl` 这个键名，而不是正文里出现 pricing 一词。
+    || /"pricingUrl"\s*:/i.test(text)
 }
 
 /**

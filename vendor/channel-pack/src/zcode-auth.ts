@@ -1161,13 +1161,13 @@ export class ZcodeAuth extends Service {
   }
 
   /**
-   * 拉模型目录。
+   * 拉模型目录（**优先上游**，拿不到才回退兜底表）。
    *
-   * ⚠ ZCode 的模型表是**静态白名单**（实测可用的两个），不发网络请求
-   * 去枚举 —— 上游 `/v1/models` 是桥的端点（我们不再依赖桥），
-   * 而 `client/configs` 的模型池含**实测不可用**的两条
-   * （`GLM-5-Turbo` / `GLM-5.2` 返回空响应）。
-   * 故直接返回兜底表，语义是「实测可用的清单」。
+   * 上游目录 = `client/configs` 的 `builtinModels` + 官方内置 release 里本凭据
+   * 可用套餐的 `builtinModelIds`（`GLM-5.4` 只在后者），见 `fetchZcodeModels`。
+   * 回退兜底表的语义是「实测可用的清单」。
+   *
+   * ⚠ 不走 `/v1/models` 枚举 —— 那是桥的端点（我们不再依赖桥），且官方另有白名单。
    */
   async fetchModels(): Promise<ZcodeRemoteModelLike[]> {
     /**

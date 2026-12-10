@@ -32,10 +32,13 @@
  * 所以要领额度必须**先补两条事件**，再查 preview，再 claim。
  */
 
+import { arch, platform, release } from 'node:os'
 import type { ZcodeCredential } from './zcode.js'
 import { ZCODE_APP_VERSION_FALLBACK } from './zcode.js'
 import { hasZcodeUnusualActivity, parseZcodeBusinessCode } from './zcode-diagnostics.js'
+import { releaseModelCatalog } from './zcode-builtin-release.js'
 import type { ZcodeRemoteModelLike } from './zcode-product.js'
+import type { ZcodeChannel } from './zcode-transport.js'
 
 /** ZCode 平台 origin（官方默认）。 */
 export const ZCODE_ORIGIN = 'https://zcode.z.ai'
@@ -74,27 +77,45 @@ export const ZCODE_EVENT_REPORT_URL = `${ZCODE_ORIGIN}/api/v1/event/report`
 export const ZCODE_CLIENT_CONFIGS_URL = `${ZCODE_ORIGIN}/api/v1/client/configs`
 
 /**
- * 构造 ZCode 的「来源标识」请求头。
+ * 构造 ZCode 的「来源标识」请求头（额度 / 签到 / 模型目录 / 模型请求共用）。
  *
- * ⚠ 这些头是官方客户端在真实流量里发的。实测**它们不是 3012 的判据**
- * （判据是请求体里的 system 内容），但它们仍是「像官方客户端」的一部分，
- * 且 `X-Device-Mid` **是硬需求**（缺它 billing 全家桶回 400）。
+ * ⚠ 这些头是官方客户端在真实流量里发的。2026-10-03 实测它们**不是 3012 的判据**
+ * （判据是请求体里的 system 内容），但 `X-Device-Mid` **是硬需求**
+ * （缺它 billing 全家桶回 400）。
+ *
+ * ## ⚠ 2026-12-05：版本头成了准入材料（上游 issue #959 / #994）
+ *
+ * 模型请求声明的客户端版本过旧时，上游不再回 405，而是 `200 + {"code":0}` 的 JSON
+ * 应答、不把请求转给模型（两种被拒形态见 `zcode-identity.ts` 文件头）。故这里：
+ *
+ * - **版本一律取 {@link ZCODE_APP_VERSION_FALLBACK}**，不再读凭据里的 `app_version`
+ *   —— 那只是登录当天抄下的快照，老账号恒为旧版本。
+ * - `X-Release-Channel` / `X-Platform` / `X-Title` / `X-Zcode-Agent` / `X-Os-Version`
+ *   改为官方取值（照 `zcode.cjs` 的来源头构造函数逐项核对过）：
+ *   `production`、`${platform}-${arch}`、`Z Code@electron`、`glm`、`os.release()`。
+ *
+ * ⚠ 官方请求**没有** `X-Api-Key`，别加（#959 更正过）。
+ * ⚠ 会话头（`X-Session-Id` 等）只属于模型请求，见 `zcode-session.ts`。
  */
 export function buildZcodeHeaders(
-  credential: Pick<ZcodeCredential, 'device_mid' | 'app_version'>,
+  credential: Pick<ZcodeCredential, 'device_mid'>,
   options: { authorization?: string; json?: boolean; captcha?: { param: string; region: string } } = {},
 ): Record<string, string> {
-  const appVersion = credential.app_version ?? ZCODE_APP_VERSION_FALLBACK
+  const appVersion = ZCODE_APP_VERSION_FALLBACK
+  const osCategory = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux'
   const headers: Record<string, string> = {
     'User-Agent': `ZCode/${appVersion}`,
     'HTTP-Referer': ZCODE_ORIGIN,
     'X-ZCode-App-Version': appVersion,
-    'X-Release-Channel': 'stable',
+    'X-Release-Channel': 'production',
+    'X-Title': 'Z Code@electron',
+    'X-ZCode-Agent': 'glm',
     'X-Client-Language': 'zh-CN',
     'X-Client-Timezone': 'Asia/Shanghai',
     'X-Device-Mid': credential.device_mid,
-    'X-Platform': 'win32',
-    'X-Os-Category': 'windows',
+    'X-Platform': `${platform()}-${arch()}`,
+    'X-Os-Category': osCategory,
+    'X-Os-Version': release(),
     'anthropic-version': '2023-06-01',
   }
   if (options.json !== false) headers['Content-Type'] = 'application/json'
@@ -354,7 +375,7 @@ async function fetchClaimablePlans(
   fetchImpl: typeof fetch,
 ): Promise<ZcodeClaimablePlanSummary[]> {
   try {
-    const appVersion = credential.app_version ?? ZCODE_APP_VERSION_FALLBACK
+    const appVersion = ZCODE_APP_VERSION_FALLBACK
     const response = await fetchWithTimeout(
       fetchImpl,
       `${ZCODE_BILLING_PREVIEW_URL}?app_version=${encodeURIComponent(appVersion)}&platform=win32`,
@@ -393,7 +414,7 @@ export async function reportZcodeActivation(
   credential: ZcodeCredential,
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
-  const appVersion = credential.app_version ?? ZCODE_APP_VERSION_FALLBACK
+  const appVersion = ZCODE_APP_VERSION_FALLBACK
   for (const event of ['app_launch', 'app_daily_active']) {
     try {
       await fetchWithTimeout(fetchImpl, ZCODE_EVENT_REPORT_URL, {
@@ -417,7 +438,7 @@ export async function fetchZcodeClaimablePlans(
   credential: ZcodeCredential,
   fetchImpl: typeof fetch = fetch,
 ): Promise<readonly ZcodeClaimablePlan[]> {
-  const appVersion = credential.app_version ?? ZCODE_APP_VERSION_FALLBACK
+  const appVersion = ZCODE_APP_VERSION_FALLBACK
   const url = `${ZCODE_BILLING_PREVIEW_URL}?app_version=${encodeURIComponent(appVersion)}&platform=win32`
   const response = await fetchWithTimeout(fetchImpl, url, {
     method: 'GET',
@@ -602,7 +623,7 @@ export async function fetchZcodeCaptchaConfig(
   credential: ZcodeCredential,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ region: string; prefix: string; sceneId: string } | undefined> {
-  const appVersion = credential.app_version ?? ZCODE_APP_VERSION_FALLBACK
+  const appVersion = ZCODE_APP_VERSION_FALLBACK
   const url = `${ZCODE_CLIENT_CONFIGS_URL}?app_version=${encodeURIComponent(appVersion)}&platform=unknown`
   try {
     const response = await fetchWithTimeout(fetchImpl, url, {
@@ -658,13 +679,26 @@ export async function fetchZcodeCaptchaConfig(
  * 的插入序，但客户端按 `low/high/max` 渲染 —— 故我们**显式排序**为
  * `low → high → max`，与 IDE 截图一致；未知档位排在后面保持原序）。
  *
+ * ## ⚠ `builtinModels` 不是套餐清单 —— 还要并入官方内置 release
+ *
+ * **真实缺陷**（用户报障）：同一个账号在官方客户端里能用 `GLM-5.4`，
+ * 插件里却看不到。`builtinModels` 只是**模型池**（实测只有两条，且与
+ * `app_version` 无关），官方客户端**根本不读它**；各套餐展示的清单来自同一响应里
+ * `data.configs.builtin_provider_config_json` 指向的 release
+ * （解析见 `zcode-builtin-release.ts`），Start Plan 与 Coding Plan 的第一条
+ * 都是 `GLM-5.4`。
+ *
+ * ⇒ 这里再取一次 release，把**本凭据走得通的通道**的清单并进目录；
+ * release 独有的模型（`GLM-5.4` 等）能力照抄它的 `modelRules`。
+ * release 取不到 / 地址不合法 / 解析不出 ⇒ 目录退回只含 `builtinModels` 的原形态。
+ *
  * 失败返回 `undefined`，由调用方回退兜底表（**不让目录拉取失败让 provider 不可用**）。
  */
 export async function fetchZcodeModels(
   credential: ZcodeCredential,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ZcodeRemoteModelLike[] | undefined> {
-  const appVersion = credential.app_version ?? ZCODE_APP_VERSION_FALLBACK
+  const appVersion = ZCODE_APP_VERSION_FALLBACK
   const url = `${ZCODE_CLIENT_CONFIGS_URL}?app_version=${encodeURIComponent(appVersion)}&platform=unknown`
   try {
     const response = await fetchWithTimeout(fetchImpl, url, {
@@ -672,57 +706,140 @@ export async function fetchZcodeModels(
       headers: buildZcodeHeaders(credential, { authorization: `Bearer ${credential.zcode_jwt}`, json: false }),
     }, 20_000)
     if (!response.ok) return undefined
-    const parsed = await response.json() as { data?: { builtinModels?: unknown } }
-    const raw = parsed.data?.builtinModels
-    if (typeof raw !== 'object' || raw === null) return undefined
-    /**
-     * ⚠ `builtinModels` 是**对象**（键为序号）—— 实测：
-     * `{"0": {...GLM-5.3}, "1": {...GLM-5.3-Flash}}`。
-     * 用 `Array.isArray` 判定会得到「0 个模型」的**假阴性**。
-     */
-    const entries = Array.isArray(raw) ? raw : Object.values(raw as Record<string, unknown>)
-    const models: ZcodeRemoteModelLike[] = []
-    for (const item of entries) {
-      if (typeof item !== 'object' || item === null) continue
-      const record = item as Record<string, unknown>
-      const id = record.modelId ?? record.id
-      if (typeof id !== 'string' || id.length === 0) continue
-      const contextWindow = num(record.contextWindow)
-      const maxCompletionTokens = num(record.maxCompletionTokens ?? record.maxTokens)
-      const capabilities = record.capabilities
-      const vision = typeof capabilities === 'object' && capabilities !== null
-        ? (capabilities as { vision?: unknown }).vision === true
-        : false
-      /** 档位：按 IDE 的展示序 `low → high → max`，未知档位按原序排后面。 */
-      const reasoning = record.reasoning
-      let reasoningLevels: string[] | undefined
-      let defaultReasoningLevel: string | undefined
-      if (typeof reasoning === 'object' && reasoning !== null) {
-        const levels = (reasoning as { levels?: unknown }).levels
-        if (typeof levels === 'object' && levels !== null) {
-          const keys = Object.keys(levels as Record<string, unknown>)
-          if (keys.length > 0) reasoningLevels = orderReasoningLevels(keys)
-        }
-        const def = (reasoning as { defaultLevel?: unknown }).defaultLevel
-        if (typeof def === 'string' && def.length > 0) defaultReasoningLevel = def
-      }
-      models.push({
-        id,
-        name: typeof record.name === 'string' && record.name.length > 0 ? record.name : id,
-        // 缺字段时给保守值（0 会让 DSH 认为无窗口）。
-        contextWindow: contextWindow !== undefined && contextWindow > 0 ? contextWindow : 200_000,
-        maxTokens: maxCompletionTokens !== undefined && maxCompletionTokens > 0
-          ? maxCompletionTokens
-          : 32_768,
-        supportsImage: vision,
-        ...reasoningLevels !== undefined ? { reasoningLevels } : {},
-        ...defaultReasoningLevel !== undefined ? { defaultReasoningLevel } : {},
-      })
+    const parsed = await response.json() as {
+      data?: { builtinModels?: unknown; configs?: { builtin_provider_config_json?: unknown } }
     }
+    const builtin = parseBuiltinModels(parsed.data?.builtinModels)
+    const releaseUrl = builtinReleaseUrl(parsed.data?.configs?.builtin_provider_config_json)
+    if (releaseUrl === undefined) return builtin.length > 0 ? builtin : undefined
+    const release = await fetchZcodeBuiltinRelease(fetchImpl, releaseUrl)
+    const models = release === undefined
+      ? builtin
+      : mergeReleaseModels(builtin, release, usableZcodeChannels(credential))
     return models.length > 0 ? models : undefined
   } catch {
     return undefined
   }
+}
+
+/** 解析 `data.builtinModels`（模型池）；缺失或形状不对按「没有」处理。 */
+function parseBuiltinModels(raw: unknown): ZcodeRemoteModelLike[] {
+  if (typeof raw !== 'object' || raw === null) return []
+  /**
+   * ⚠ `builtinModels` 是**对象**（键为序号）—— 实测：
+   * `{"0": {...GLM-5.3}, "1": {...GLM-5.3-Flash}}`。
+   * 用 `Array.isArray` 判定会得到「0 个模型」的**假阴性**。
+   */
+  const entries = Array.isArray(raw) ? raw : Object.values(raw as Record<string, unknown>)
+  const models: ZcodeRemoteModelLike[] = []
+  for (const item of entries) {
+    if (typeof item !== 'object' || item === null) continue
+    const record = item as Record<string, unknown>
+    const id = record.modelId ?? record.id
+    if (typeof id !== 'string' || id.length === 0) continue
+    const contextWindow = num(record.contextWindow)
+    const maxCompletionTokens = num(record.maxCompletionTokens ?? record.maxTokens)
+    const capabilities = record.capabilities
+    const vision = typeof capabilities === 'object' && capabilities !== null
+      ? (capabilities as { vision?: unknown }).vision === true
+      : false
+    /** 档位：按 IDE 的展示序 `low → high → max`，未知档位按原序排后面。 */
+    const reasoning = record.reasoning
+    let reasoningLevels: string[] | undefined
+    let defaultReasoningLevel: string | undefined
+    if (typeof reasoning === 'object' && reasoning !== null) {
+      const levels = (reasoning as { levels?: unknown }).levels
+      if (typeof levels === 'object' && levels !== null) {
+        const keys = Object.keys(levels as Record<string, unknown>)
+        if (keys.length > 0) reasoningLevels = orderReasoningLevels(keys)
+      }
+      const def = (reasoning as { defaultLevel?: unknown }).defaultLevel
+      if (typeof def === 'string' && def.length > 0) defaultReasoningLevel = def
+    }
+    models.push({
+      id,
+      name: typeof record.name === 'string' && record.name.length > 0 ? record.name : id,
+      // 缺字段时给保守值（0 会让 DSH 认为无窗口）。
+      contextWindow: contextWindow !== undefined && contextWindow > 0 ? contextWindow : 200_000,
+      maxTokens: maxCompletionTokens !== undefined && maxCompletionTokens > 0
+        ? maxCompletionTokens
+        : 32_768,
+      supportsImage: vision,
+      ...reasoningLevels !== undefined ? { reasoningLevels } : {},
+      ...defaultReasoningLevel !== undefined ? { defaultReasoningLevel } : {},
+    })
+  }
+  return models
+}
+
+/**
+ * release 地址的合法性（照官方 schema）：`http:` / `https:` 且不带用户名密码的 URL。
+ *
+ * ⚠ 它来自上游响应，不能照单全收去请求任意协议（`file:` / `javascript:` …）。
+ */
+function builtinReleaseUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length === 0) return undefined
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return undefined
+    if (url.username !== '' || url.password !== '') return undefined
+    return url.href
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 取官方「内置模型 release」（公开 CDN JSON）。
+ *
+ * ⚠ **不带账号凭据**：官方下载它时同样不带 `Authorization`；JWT 只该发给 ZCode 自己的接口。
+ * 失败、非 JSON 都返回 `undefined`，目录退回只含 `builtinModels` 的形态。
+ */
+async function fetchZcodeBuiltinRelease(fetchImpl: typeof fetch, url: string): Promise<unknown> {
+  try {
+    const response = await fetchWithTimeout(fetchImpl, url, { method: 'GET' }, 20_000)
+    if (!response.ok) return undefined
+    return await response.json()
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 这份凭据走得通的通道（判据与 `zcode-transport.ts` 的 `available()` 相同）。
+ *
+ * 只并入这些通道的套餐清单：订阅凭据不该看到 Start Plan 独有的模型，反之亦然。
+ */
+function usableZcodeChannels(credential: ZcodeCredential): ZcodeChannel[] {
+  const channels: ZcodeChannel[] = []
+  if (typeof credential.zcode_jwt === 'string' && credential.zcode_jwt.length > 0) channels.push('start-plan')
+  const codingPlan = (typeof credential.coding_plan_key_zai === 'string' && credential.coding_plan_key_zai.length > 0)
+    || (typeof credential.coding_plan_key_bigmodel === 'string' && credential.coding_plan_key_bigmodel.length > 0)
+  if (codingPlan) channels.push('coding-plan')
+  return channels
+}
+
+/**
+ * 把 release 里的套餐清单与 `builtinModels` 合成目录。
+ *
+ * ⚠ `builtinModels` 里已有的模型**保留它那一条**（逐模型下发的值更细：档位的协议
+ *   写法、`defaultLevel` 都在那里），release 只负责**补出缺失的模型**。
+ *   顺序：release 的清单顺序即官方展示顺序，`builtinModels` 独有的模型排在后面。
+ */
+function mergeReleaseModels(
+  builtinModels: readonly ZcodeRemoteModelLike[],
+  release: unknown,
+  channels: readonly ZcodeChannel[],
+): ZcodeRemoteModelLike[] {
+  const builtin = new Map(builtinModels.map((model) => [model.id.toLowerCase(), model]))
+  const models: ZcodeRemoteModelLike[] = []
+  for (const model of releaseModelCatalog(release, channels)) {
+    const key = model.id.toLowerCase()
+    models.push(builtin.get(key) ?? model)
+    builtin.delete(key)
+  }
+  models.push(...builtin.values())
+  return models
 }
 
 /**
