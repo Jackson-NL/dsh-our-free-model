@@ -2,10 +2,11 @@
 
 ## 2026-12-26 本地：main 同步到上游 v3.2.7，并保留腾讯 CodeBuddy（buddy）渠道
 
-- 本地 `main` 已快进到 `origin/main` `73a4f071`（v3.2.7；此前停在 `f1445642` / 3.1.0，落后 525 个提交）。未 push。
-- CodeBuddy 渠道改动已重新合入新基线，并按用户要求提交到本地 `main`（`origin/main` `73a4f071` 之上的一个提交），其余本地分支已删除。同步前现场的快照提交 `56f3cd32`、上一轮的 Buddy/ZCode 快照 `c0a51952` 在对象被 git 回收前可用 `git branch <名称> <提交>` 找回。
+- 本地 `main` 已快进到 `upstream/main` `73a4f071`（v3.2.7；此前停在 `f1445642` / 3.1.0，落后 525 个提交）。未 push。
+- 本机远端命名（2026-12-26 按用户要求改为 fork 约定）：`upstream` = 原仓库 Ebony-Vinyl/dsh-our-free-model，只跟踪其 `main`；`origin` = 本 fork Jackson-NL/dsh-our-free-model。本地 `main` 从 `upstream/main` 拉取，`git push` 推到 `origin/main`。本文件下文及其它项目文档里历史记录中的 `origin/main` 均指原仓库 main。fork 的 `origin/main` 尚未同步，落后本地 `main` 873 个提交。
+- CodeBuddy 渠道改动已重新合入新基线，并按用户要求提交到本地 `main`（`upstream/main` `73a4f071` 之上的一个提交），其余本地分支已删除。同步前现场的快照提交 `56f3cd32`、上一轮的 Buddy/ZCode 快照 `c0a51952` 在对象被 git 回收前可用 `git branch <名称> <提交>` 找回。
 - 为适配上游所做的改动：认证服务名改为 `our-free-model:buddyAuth`；登录失败走 `rememberLoginFailure`；签到/余额依赖保留 `entry` 参数；与 `minimaxintl` 并列注册。测试中的渠道数量改为 12，`account-channel-routing` 的“已移除渠道”样例改用 `workbuddy`，`workbench-management` 的免责声明版本断言改为 4。
-- 验证：四项生成物 `--check` 通过；contributor 套件 338 个中 333 通过。5 个失败均已归因：`workbench-management` 是免责声明版本断言（已修，复跑通过）；`upgrade-crash` 是负载下的超时抖动（单跑通过）；`engine-payload`、`engine-transport`、`eac-login` 在纯 `origin/main` 检出上同样失败，属本机环境。真实 CodeBuddy 上游登录与调用未在本次执行。日志在工作区 `.verify/upstream-sync-20261226/`。
+- 验证：四项生成物 `--check` 通过；contributor 套件 338 个中 333 通过。5 个失败均已归因：`workbench-management` 是免责声明版本断言（已修，复跑通过）；`upgrade-crash` 是负载下的超时抖动（单跑通过）；`engine-payload`、`engine-transport`、`eac-login` 在纯 `upstream/main` 检出上同样失败，属本机环境。真实 CodeBuddy 上游登录与调用未在本次执行。日志在工作区 `.verify/upstream-sync-20261226/`。
 - 按用户要求，`AGENTS.md` 已删除“不恢复用户排除的 WorkBuddy/CodeBuddy 与华为系”一句；下文及代码策略中的旧排除表述未同步修改。
 
 ## 2026-12-20 工作流统一画布、实时子智能体图谱与合并 main（本地集成分支，合并进行中）
