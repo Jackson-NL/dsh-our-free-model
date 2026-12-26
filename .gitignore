@@ -32,6 +32,9 @@ stats.json
 /aoci.code.txt
 /aoci.meta.txt
 
+# 本地 agent 会话状态（OMC），不进入仓库。
+.omc/
+
 # PR 审查截图保留在本地，按需作为 PR 附件上传。
 .pr-screenshots/
 
