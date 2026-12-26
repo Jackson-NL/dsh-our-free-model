@@ -47,14 +47,14 @@ const setup = complete => {
 let server
 try {
   const projected = accountChannelCatalog({
-    catalog: () => [...models, { id: 'minimaxintl/model-c' }, { id: 'buddy/removed' }, { id: 'codearts/removed' }, { id: 'our-free-model/recursive' }].map(row => ({ ...row, access_token: 'never-copy' })),
+    catalog: () => [...models, { id: 'minimaxintl/model-c' }, { id: 'buddy/model-d' }, { id: 'workbuddy/removed' }, { id: 'codearts/removed' }, { id: 'our-free-model/recursive' }].map(row => ({ ...row, access_token: 'never-copy' })),
     complete() {},
   })
-  assert.deepEqual(projected.map(row => row.id), [...models.map(row => `account:${row.id}`), 'account:minimaxintl/model-c'])
+  assert.deepEqual(projected.map(row => row.id), [...models.map(row => `account:${row.id}`), 'account:minimaxintl/model-c', 'account:buddy/model-d'])
   assert.equal(projected[0].contextWindow, 200000)
   assert.equal(projected[0].vision, true)
   assert.ok(projected.every(row => !Object.hasOwn(row, 'access_token')))
-  assert.equal(ACCOUNT_CHANNEL_PROVIDERS.length, 11)
+  assert.equal(ACCOUNT_CHANNEL_PROVIDERS.length, 12)
   console.log('ok account metadata is whitelisted, capability-preserving and credential-free')
 
   const expiredAccounts = [

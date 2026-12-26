@@ -272,9 +272,10 @@ try {
   await service.ready
   key = JSON.parse(fs.readFileSync(service.keyFile)).forwardKey
   await loginPrivileged()
-  await check('十一个真实渠道注册，独立目录、统一模型目录和机读能力可用', async () => {
-    assert.equal(service.channels.providers.length, 11)
+  await check('十二个真实渠道注册，独立目录、统一模型目录和机读能力可用', async () => {
+    assert.equal(service.channels.providers.length, 12)
     assert.ok(service.channels.providers.includes('minimaxintl'))
+    assert.ok(service.channels.providers.includes('buddy'))
     assert.equal(service.channels.providers.includes('opencode'), false)
     assert.equal((await rpc('account.list', { provider: 'cline' })).accounts.length, 1)
     const { value } = await api('/v1/models')

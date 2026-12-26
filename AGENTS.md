@@ -67,7 +67,7 @@
 
 - 当前工作区有大量未提交候选和其他任务修改。先看相关 diff，做有边界的小改动；工作区不干净本身不构成停工、要求用户先 stash，或拒绝集成的理由。
 - 不执行 reset、clean、覆盖 checkout，不移动未知文件，不覆盖用户已有修改。不因本轮文档整理执行 add、commit、push 或外部部署；后续按用户明确授权操作。
-- 原生渠道/市场要独立于可选 Magpie、旧 channel-pack、companion 和开发机参考路径。Qoder WASM、OpenCode 指定文本/工具资产及真实来源通知继续保留；不恢复用户排除的 WorkBuddy/CodeBuddy 与华为系。
+- 原生渠道/市场要独立于可选 Magpie、旧 channel-pack、companion 和开发机参考路径。Qoder WASM、OpenCode 指定文本/工具资产及真实来源通知继续保留。
 
 ## Release Signing
 

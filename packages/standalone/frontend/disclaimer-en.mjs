@@ -9,8 +9,8 @@ export const DISCLAIMER_EN = Object.freeze({
   sections: Object.freeze([
     {
       id: 'excluded',
-      heading: 'These three channels are not provided',
-      body: 'This plugin neither bundles nor offers WorkBuddy China (workbuddy, also known as CodeBuddy), WorkBuddy International (workbuddy-ai), or Huawei Cloud MaaS (huaweicloud, including Token Plan). All three are removed on both the plugin and desktop sides: they never appear in the channel list, presets, sign-in entry points, plugin marketplace, or model catalog, and they cannot be enabled by importing a configuration or installing a third-party plugin. Their absence from the catalog is not a fault but a deliberate decision by this project; future updates will not reintroduce them.',
+      heading: 'WorkBuddy International and Huawei Cloud are not provided',
+      body: 'This plugin bundles first-party Tencent CodeBuddy as provider `buddy`. It does not bundle or offer WorkBuddy International (workbuddy-ai) or Huawei Cloud MaaS (huaweicloud, including Token Plan). Those excluded routes do not appear in the channel list, presets, sign-in entry points, plugin marketplace, or model catalog, and cannot be enabled by importing a configuration or installing a third-party plugin. Their absence is deliberate; it does not describe the built-in Tencent CodeBuddy channel.',
     },
     {
       id: 'responsibility',

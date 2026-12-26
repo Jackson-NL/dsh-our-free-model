@@ -7,12 +7,18 @@ import { registerLobsteraiLlm } from './lobsterai-adapter.js'
 import { registerQoderLlm } from './qoder-adapter.js'
 import { registerTraeLlm, TraeLimitTracker, type TraeAdapterOptions } from './trae-adapter.js'
 import { registerClineLlm } from './cline-adapter.js'
+import { registerBuddyLlm } from './buddy-adapter.js'
 import { registerLoomyLlm, parseLoomyRemoteModels } from './loomy-adapter.js'
 import { registerRaccoonLlm } from './raccoon-adapter.js'
 import { LobsteraiAuth } from './lobsterai-auth.js'
 import { QoderAuth } from './qoder-auth.js'
 import { TraeAuth } from './trae-auth.js'
 import { ClineAuth } from './cline-auth.js'
+import { BUDDY_CREDENTIAL_REF, BuddyAuth, createPoolRefresh } from './buddy-auth.js'
+import { CODEBUDDY, type BuddyProduct } from './buddy-product.js'
+import { buddyExpiringWindowDays } from './buddy-balance-rank.js'
+import { BuddyBalanceSelector, pickBuddyAccount } from './buddy-balance-selector.js'
+import type { BuddyCredential } from './buddy.js'
 import { LoomyAuth } from './loomy-auth.js'
 import { RaccoonAuth } from './raccoon-auth.js'
 import { LOOMY } from './loomy-product.js'
@@ -272,7 +278,7 @@ export function apply(ctx: Context, config: {
   // ⚠️ 2026-10-01 起各 provider 已**不再**声明为可配置 provider，故这批 namespace
   // 在模型设置页上已无消费者（详见该函数头的说明）。
   registerProviderSettings(
-    ctx, 'llm-lobsterai',
+    ctx, 'llm-buddy', 'llm-lobsterai',
     'llm-qoder', 'llm-qodercn', 'llm-trae', 'llm-cline', 'llm-loomy', 'llm-raccoon',
     'llm-minimax', 'llm-zcode', 'llm-gemini',
   )
@@ -421,6 +427,120 @@ export function apply(ctx: Context, config: {
     accountPool: pool,
     product: LOBSTERAI,
   })
+
+  const resolveBuddyCredentialByRef = async (refName: string): Promise<BuddyCredential | undefined> => {
+    const resolved = await ctx.credentials.resolve(credentialRef(refName))
+    if (!resolved) return undefined
+    try {
+      return JSON.parse(resolved.value) as BuddyCredential
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * 按「临期积分」分档选号：优先用有 15 天内到期积分的号（那部分不用就作废），
+   * 只剩长期积分的号排最后。判据见 buddy-balance-rank.ts。
+   */
+  const buddyBalanceSelector = new BuddyBalanceSelector({
+    product: CODEBUDDY,
+    resolveCredential: resolveBuddyCredentialByRef,
+    fetcher: network.fetch,
+  })
+  /**
+   * 选号编排：按「enabled + 模型未受限」筛候选 → 余额分档 → 取凭据。
+   * 锁定永久积分且无可用账号时**抛错**，绝不回落到 getAvailableAccount 兜底
+   * （那会绕过锁定，锁定就形同虚设）。
+   */
+  const pickBuddyCredential = async (options: {
+    product: BuddyProduct
+    selector: BuddyBalanceSelector
+    displayName: string
+    modelId?: string
+    /** 已确认消耗 0 积分的免费模型：跳过余额分档与永久积分锁。 */
+    isFreeModel?: boolean
+  }): Promise<{ credential?: BuddyCredential; tried: Set<string> }> => {
+    const tried = new Set<string>()
+    const candidates = pool
+      .listAccountsByProvider(options.product.id)
+      .filter(a => a.enabled)
+      .filter((a) => {
+        const key = options.modelId ?? ''
+        if (key.length === 0) return true
+        if (!a.modelRateLimits) return true
+        const resetAt = a.modelRateLimits[key]
+        return resetAt === undefined || resetAt === 0 || Date.now() >= resetAt
+      })
+      .map(a => ({ id: a.id, credentialRef: a.credentialRef }))
+
+    if (options.isFreeModel === true) {
+      for (const candidate of candidates) {
+        const credential = await resolveBuddyCredentialByRef(candidate.credentialRef)
+        if (credential !== undefined) return { credential, tried }
+        tried.add(candidate.id)
+      }
+    }
+
+    const allowPermanent = !pool.permanentLocked(options.product.id)
+    const picked = await pickBuddyAccount(options.selector, candidates, {
+      allowPermanent,
+      resolveCredential: resolveBuddyCredentialByRef,
+    })
+    if (picked.kind === 'account') {
+      return { credential: picked.credential, tried: new Set(picked.tried) }
+    }
+    for (const id of picked.tried) tried.add(id)
+    if (picked.kind === 'locked') {
+      const days = buddyExpiringWindowDays()
+      if (picked.reason?.kind === 'unknown') {
+        throw new LlmError(
+          `${options.displayName}：无法确认是否有可用账号。已锁定永久积分，而部分账号的余额查询失败`
+          + `（${picked.reason.errors.slice(0, 2).join('；')}）。这些账号**可能仍有**「${days} 天内到期」`
+          + '的积分 —— 请重试，或在 Channel Pack 对应面板检查凭据是否失效。',
+          'MISSING_CREDENTIAL',
+        )
+      }
+      throw new LlmError(
+        `${options.displayName}：没有可用账号。已锁定永久积分，而所有账号的「${days} 天内到期」`
+        + '积分都已用尽。请在 Channel Pack 的 '
+        + `${options.displayName} 面板解锁永久积分，或等待资源包到期后重新发放额度。`,
+        'QUOTA_EXCEEDED',
+      )
+    }
+    return { tried }
+  }
+
+  const buddy = new BuddyAuth(ctx, { fetcher: network.fetch })
+  const buddyAdapter = registerBuddyLlm(ctx, {
+    credentialRef: credentialRef(BUDDY_CREDENTIAL_REF),
+    resolveCredential: async (modelId?: string) => {
+      const picked = await pickBuddyCredential({
+        product: CODEBUDDY,
+        selector: buddyBalanceSelector,
+        displayName: 'CodeBuddy',
+        modelId,
+        isFreeModel: await buddyAdapter.isFreeModel(modelId),
+      })
+      if (picked.credential) return picked.credential
+      const available = await pool.getAvailableAccount(CODEBUDDY.id, modelId ?? '', picked.tried)
+      if (available) {
+        reportLedgerAccount(CODEBUDDY.id, available.entry.id)
+        return available.credential as BuddyCredential
+      }
+      throwIfAllAccountsRateLimited(CODEBUDDY, modelId)
+      return resolveBuddyCredentialByRef(BUDDY_CREDENTIAL_REF)
+    },
+    refresh: createPoolRefresh(pool, 'buddy', buddy),
+    fetchRemoteModels: () => buddy.fetchModels(pool),
+    readImage: makeReadImage(ctx),
+    readImageRequest: makeReadImageRequest(ctx),
+    // 推理请求同样走插件出口（与登录 / 续期 / 余额查询同一个 network.fetch）。
+    fetchImpl: network.fetch,
+    logger: { warn: (message) => ctx.logger?.warn?.(message) },
+    accountPool: pool,
+    product: CODEBUDDY,
+  })
+
 
   // ===== Qoder (阿里系 AI IDE) 服务 =====
   // 第五个产品线，协议与四者**都不同源**：PKCE 设备码轮询登录
@@ -1532,6 +1652,7 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
    * 「凭据一直刷不动」在日志里完全无痕（issue !IKIRTT 的可观测性条目）。
    */
   const refreshTargets: ReadonlyArray<readonly [string, (pool: AccountPool) => Promise<void>]> = [
+    ['buddy', (p) => buddy.refreshAll(p)],
     ['lobsterai', (p) => lobsterai.refreshAll(p)],
     ['qoder', (p) => qoder.refreshAll(p)],
     ['qodercn', (p) => qoderCn.refreshAll(p)],
@@ -1598,6 +1719,7 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
     refreshTimer.unref?.()
     ctx.effect(() => () => {
       clearInterval(refreshTimer)
+      buddy.stop()
       lobsterai.stop()
       qoder.stop()
       qoderCn.stop()
@@ -1621,6 +1743,7 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
 
   // 保留旧的 stop scheduler（兼容旧命令）
   ctx.effect(() => () => {
+    buddy.stop()
     lobsterai.stop()
     qoder.stop()
     qoderCn.stop()
@@ -1797,6 +1920,7 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
   const modelAdapters: Record<string, { listAllModels(): readonly { id: string; name: string }[] }> = {
 
     // 服务实例 `service` 不同名，故这里可以简写）。
+    buddy: pruned(CODEBUDDY.id, buddyAdapter),
     lobsterai: pruned(LOBSTERAI.id, lobsteraiAdapter),
     qoder: pruned(QODER.id, qoderAdapter),
     qodercn: pruned(QODER_CN.id, qoderCnAdapter),
@@ -1818,6 +1942,7 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
 
   registerChannelPackRpc(ctx, pool, lobsterai, qoder, qoderCn, trae, cline, loomy, raccoon, minimax, zcode, gemini, minimaxIntl, modelAdapters, {
     ...config,
+    buddy,
     // ⚠️ 配额等附属查询必须复用同一出口；省略会让 gemini-credits 回落到裸 fetch。
     fetcher: network.fetch,
   })

@@ -6,6 +6,7 @@ const source = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
   .replace('exports.__test = {', 'exports.__test = { ChannelCard, CHANNEL_PROVIDERS, localeTag,')
 const expected = [
   ['lobsterai', 'LobsterAI', 'Youdao', 'Lobster · daily check-in credits'],
+  ['buddy', 'CodeBuddy (Tencent)', 'Tencent', 'Daily sign-in credits; models are billed by rate, with night-time discounts or free use on some models'],
   ['qoder', 'Qoder', 'Alibaba', '100 Credits daily, encrypted inference endpoint'],
   ['qodercn', 'Qoder China', 'Alibaba', 'China endpoints and model pool'],
   ['trae', 'TRAE', 'ByteDance', 'Phone number sign-in'],
@@ -19,6 +20,7 @@ const expected = [
 ]
 const originals = [
   ['LobsterAI', '有道', '龙虾 · 每日签到积分'],
+  ['buddy', 'CodeBuddy', '腾讯', '每日签到积分；模型按倍率计费，部分模型夜间折扣或免费'],
   ['Qoder', '阿里系', '每日 100 Credits，加密推理端点'],
   ['Qoder 中国版', '阿里系', '中国版端点与模型池'],
   ['TRAE', '字节', '手机号登录'],

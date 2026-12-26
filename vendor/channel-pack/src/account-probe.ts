@@ -41,6 +41,8 @@ import { GeminiAdapter } from './gemini-adapter.js'
 import { MinimaxAdapter } from './minimax-adapter.js'
 import { RaccoonAdapter } from './raccoon-adapter.js'
 import { LoomyAdapter } from './loomy-adapter.js'
+import { BuddyAdapter } from './buddy-adapter.js'
+import { productById as buddyProductById } from './buddy-product.js'
 import { TRAE } from './trae-product.js'
 import { traeChatIdentitySeed, TRAE_CATALOG_FUNCTIONS, isTraePlanRestricted, TRAE_BATCH_MODELS_PATH, parseTraeBatchModelList, traeSOLOHeaders } from './trae.js'
 import { GEMINI, GEMINI_DEFAULT_PROJECT, GEMINI_SESSION_LANE_SMOKE } from './gemini.js'
@@ -56,6 +58,7 @@ import type { GeminiCredential } from './gemini.js'
 import type { LoomyCredential } from './loomy.js'
 import type { MinimaxCredential } from './minimax.js'
 import type { RaccoonCredential } from './raccoon.js'
+import type { BuddyCredential } from './buddy.js'
 import type {
   ProbeAccountResult,
   ProbeModelResult,
@@ -85,6 +88,7 @@ type ProbeCredential =
   | GeminiCredential
   | MinimaxCredential
   | RaccoonCredential
+  | BuddyCredential
 
 /** 探测请求的提示语（与 e2e 探针保持一致，最大化可比性）。 */
 const PROBE_PROMPT = '只回答两个字：收到'
@@ -290,6 +294,7 @@ async function probeWithAdapter(
   const qoderProduct = qoderProductById(entry.provider)
   const clineProduct = clineProductById(entry.provider)
   const zcodeProduct = zcodeProductById(entry.provider)
+  const buddyProduct = buddyProductById(entry.provider)
   let adapter:
     | LobsteraiAdapter
     | QoderAdapter
@@ -300,6 +305,7 @@ async function probeWithAdapter(
     | LoomyAdapter
     | MinimaxAdapter
     | RaccoonAdapter
+    | BuddyAdapter
   if (lobsteraiProduct !== undefined) {
     adapter = new LobsteraiAdapter({
       credentialRef: ref,
@@ -439,6 +445,15 @@ async function probeWithAdapter(
       credentialRef: ref,
       resolveCredential: async () => credential as MinimaxCredential,
       refresh: async () => {},
+    })
+  } else if (buddyProduct !== undefined) {
+    // CodeBuddy 的 429 / 安全策略拒绝也会写 modelRateLimits，必须走真实适配器，
+    // 否则「测试」会报 provider unsupported，「重测」无法清除标记。
+    adapter = new BuddyAdapter({
+      credentialRef: ref,
+      resolveCredential: async () => credential as BuddyCredential,
+      refresh: async () => {},
+      product: buddyProduct,
     })
   } else if (entry.provider === RACCOON.id) {
     // Raccoon (#1159): the same write point (`updateModelRateLimit`) as

@@ -2,12 +2,13 @@
  * The disclaimer copy both surfaces show: the plugin's settings page and the
  * standalone/desktop console.
  *
- * The product carries no WorkBuddy and no Huawei Cloud channel. Those two are
- * excluded mechanically (`src/magpie-policy.js`, and the aggregate registry
- * through it), but an exclusion with no explanation leaves a user wondering
- * whether the channel is broken. This copy answers the two questions that
- * matter instead: those channels are not part of what this build offers, and
- * anything a user does with a channel is their own responsibility.
+ * The product carries Tencent CodeBuddy as a first-party channel. WorkBuddy
+ * International and Huawei Cloud remain excluded mechanically
+ * (`src/magpie-policy.js`, and the aggregate registry through it), but an
+ * exclusion with no explanation leaves a user wondering whether the channel
+ * is broken. This copy answers the two questions that matter instead: which
+ * channels are not part of what this build offers, and that anything a user
+ * does with a channel is their own responsibility.
  *
  * The copy is data, not markup: each surface renders it in its own idiom, so
  * there is exactly one place to change what the product says. It is deliberately
@@ -15,12 +16,11 @@
  * purpose plainly, because that is the honest description of what it is.
  */
 
-export const DISCLAIMER_VERSION = 3
+export const DISCLAIMER_VERSION = 4
 
 /** Channels this build does not offer, named for the reader. */
 export const EXCLUDED_CHANNELS = Object.freeze([
-  'WorkBuddy 国内版（workbuddy，亦称 CodeBuddy）',
-  'WorkBuddy 国际版（workbuddy-ai）',
+  'WorkBuddy 国际版（workbuddy-ai；不等同于内置 CodeBuddy）',
   '华为云 Huawei Cloud MaaS（huaweicloud，含 Token Plan）',
 ])
 
@@ -32,8 +32,8 @@ export const DISCLAIMER = Object.freeze({
   sections: Object.freeze([
     {
       id: 'excluded',
-      heading: '本插件不提供这三个渠道',
-      body: '本插件不包含、也不提供 WorkBuddy 国内版（workbuddy，亦称 CodeBuddy）、WorkBuddy 国际版（workbuddy-ai）与华为云 Huawei Cloud MaaS（huaweicloud，含 Token Plan）。这三者在插件端与桌面端均被移除：渠道列表、预设、登录入口、插件市场与模型目录里都不会出现，也无法通过导入配置或安装第三方插件启用。目录中看不到它们不是故障，是本项目的明确取舍，后续更新不会重新引入。',
+      heading: '本插件不提供 WorkBuddy 国际版与华为云渠道',
+      body: '本插件内置腾讯 CodeBuddy（provider：buddy）。但不包含、也不提供 WorkBuddy 国际版（workbuddy-ai）与华为云 Huawei Cloud MaaS（huaweicloud，含 Token Plan）。这两者在插件端与桌面端均被移除：渠道列表、预设、登录入口、插件市场与模型目录里都不会出现，也无法通过导入配置或安装第三方插件启用。目录中看不到它们不是故障，是本项目的明确取舍。',
     },
     {
       id: 'responsibility',

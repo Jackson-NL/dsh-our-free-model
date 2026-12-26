@@ -32,6 +32,18 @@ import {
   setGatewayDesiredEnabled,
 } from './openai-gateway/runtime.js'
 import type { LobsteraiAuth } from './lobsterai-auth.js'
+import type { BuddyAuth } from './buddy-auth.js'
+import { buddyExpiringWindowDays } from './buddy-balance-rank.js'
+import { decorateLoginUrl, fetchAuthState, runBuddyLoginFlow } from './buddy-oauth.js'
+import type { BuddyCredential } from './buddy.js'
+import { CODEBUDDY, type BuddyProduct } from './buddy-product.js'
+import {
+  claimDailyCheckinDetailed,
+  fetchCheckinStatusDetailed,
+  fetchCreditBalanceDetailed,
+  withCredentialRenewal,
+  type BuddyBillingAttempt,
+} from './buddy-credits.js'
 import type { QoderAuth } from './qoder-auth.js'
 import type { TraeAuth } from './trae-auth.js'
 import type { ClineAuth } from './cline-auth.js'
@@ -393,10 +405,12 @@ export function buildRaccoonNickname(
  * 前端拿它决定要不要渲染按钮、要不要发读取请求；后端拿它拒绝越权写入。
  * 两边不一致的后果是「按钮出现但点了报错」或「功能存在却点不出来」。
  *
- * 当前只有 Loomy 支持锁定永久积分：其服务端给出 dailyBalance 与 balance。
+ * Loomy 与 Tencent CodeBuddy 支持锁定永久积分；两者都能按资源包到期时间
+ * 区分「近期作废」与「长期/永久」额度。
  */
 export const PERMANENT_LOCK_PROVIDERS: ReadonlySet<string> = new Set([
   LOOMY.id,
+  CODEBUDDY.id,
 ])
 
 /**
@@ -473,8 +487,8 @@ export interface CreditsEndpointDeps<
    * 实现允许抛错，调用方必须把异常算在单个账号头上。
    */
   resolve(ref: CredentialRef): Promise<{ value: string } | undefined>
-  /** 查询对应渠道的签到状态。 */
-  fetchStatus?: (credential: TCredential, product: TProduct) => Promise<CheckinStatus | null>
+  /** 查询对应渠道的签到状态。`entry` 供按账号 ref 续期的渠道使用。 */
+  fetchStatus?: (credential: TCredential, product: TProduct, entry: ProviderAccountEntry) => Promise<CheckinStatus | null>
   /** 领取时可区分状态未知和明确拒绝。只读查询仍返回状态或 null。 */
   checkBeforeClaim?: (credential: TCredential, product: TProduct) => Promise<CheckinStatus | Extract<ClaimOutcome, { kind: 'failed' }> | null>
   /** 仅对明确的登录失效恢复一次预检，不重放领取请求。 */
@@ -490,6 +504,7 @@ export interface CreditsEndpointDeps<
   fetchBalanceDetailed?: (
     credential: TCredential,
     product: TProduct,
+    entry: ProviderAccountEntry,
   ) => Promise<{ balance: CreditBalance | null; error?: string; extra?: RpcCreditsBalanceExtra }>
   /** 单账号异常时的告警出口（不参与控制流）。 */
   warn?: (message: string) => void
@@ -529,7 +544,7 @@ export async function collectCreditsStatus<TCredential = unknown, TProduct = unk
       const resolved = await deps.resolve(credentialRef(entry.credentialRef))
       if (resolved !== undefined) {
         const credential = JSON.parse(resolved.value) as TCredential
-        status = await fetchStatus(credential, product)
+        status = await fetchStatus(credential, product, entry)
       }
     } catch (error) {
       // 单个账号的凭据缺失 / JSON 损坏 / 名称非法 / 网络失败都不影响其余账号
@@ -574,13 +589,13 @@ export async function collectClaimResults<TCredential = unknown, TProduct = unkn
           outcome = await claim(credential, product, entry)
         } else {
           // 先查状态：活动未开启或今日已领则跳过领取请求，减少无效调用
-          let status = await fetchStatus(credential, product)
+          let status = await fetchStatus(credential, product, entry)
           if (status !== null && 'kind' in status && deps.renewForCheckin) {
             const renewed = await deps.renewForCheckin(credential, entry, status)
             if (renewed) {
               credential = renewed
               // 复查暂不可读时保留原来的拒绝，绝不落到“未知状态仍尝试领取”的分支。
-              status = await fetchStatus(renewed, product) ?? status
+              status = await fetchStatus(renewed, product, entry) ?? status
             }
           }
           if (status !== null && 'kind' in status) {
@@ -795,6 +810,8 @@ export interface ChannelPackRpcConfig {
    * 只有配额查询报 fetch failed」（issue #762）。
    */
   fetcher?: typeof fetch
+  /** 腾讯 CodeBuddy（`buddy`）的认证服务；省略时仅禁用登录/续期，不影响目录。 */
+  buddy?: BuddyAuth
 }
 
 /**
@@ -1125,21 +1142,65 @@ function registerChannelPackEndpoints(
     }
     await pendingOtherWrites.get(id)?.catch(() => {})
   }
+  /** CodeBuddy 登录中的占位账号 → 取消控制器。 */
+  const pendingBuddyLogins = new Map<string, AbortController>()
   ctx.effect(() => () => {
     pendingLoginFailures.clear()
     preparingMinimax.clear()
     loginCleanups.clear()
     for (const flow of pendingGeminiLogins.values()) void flow.close()
     pendingGeminiLogins.clear()
-    for (const flow of pendingQoderLogins.values()) void flow.close()
-    pendingQoderLogins.clear()
-    for (const flow of pendingLobsterLogins.values()) void flow.close()
-    pendingLobsterLogins.clear()
-    for (const flow of pendingZcodeLogins.values()) void flow.close().catch(() => {})
-    pendingZcodeLogins.clear()
     for (const flow of pendingOtherLogins.values()) void flow.close()
     pendingOtherLogins.clear()
+    for (const abort of pendingBuddyLogins.values()) abort.abort()
+    pendingBuddyLogins.clear()
   })
+
+  function requireBuddyAuth(): BuddyAuth {
+    if (config.buddy === undefined) throw new Error('buddy 认证服务未就绪')
+    return config.buddy
+  }
+
+  /** 同一账号的余额/签到请求共用一条续期任务，避免 refresh_token 轮换竞态。 */
+  const buddyRenewals = new Map<string, Promise<BuddyCredential | undefined>>()
+  const buddyCreditsCall = async <T extends BuddyBillingAttempt>(
+    entry: ProviderAccountEntry,
+    credential: BuddyCredential,
+    attempt: (credential: BuddyCredential) => Promise<T>,
+  ): Promise<T> => withCredentialRenewal(credential, attempt, async () => {
+    const key = credentialRef(entry.credentialRef)
+    const running = buddyRenewals.get(key)
+    if (running !== undefined) return running
+    const task = (async () => {
+      try {
+        ctx.logger?.warn?.(`[channel-pack] buddy 账号 ${entry.id} 的令牌被服务端拒绝，正在续期`)
+        await requireBuddyAuth().refreshAccountCredential(entry.credentialRef, pool, entry.id)
+        const resolved = await ctx.credentials.resolve(key)
+        return resolved === undefined ? undefined : JSON.parse(resolved.value) as BuddyCredential
+      } finally {
+        buddyRenewals.delete(key)
+      }
+    })()
+    buddyRenewals.set(key, task)
+    return task
+  })
+
+  const buddyCheckinStatus = (
+    entry: ProviderAccountEntry,
+    credential: BuddyCredential,
+  ): Promise<BuddyBillingAttempt & { status: CheckinStatus | null }> =>
+    buddyCreditsCall(entry, credential, (current) => fetchCheckinStatusDetailed(current, CODEBUDDY, config.fetcher))
+
+  const buddyClaim = async (
+    entry: ProviderAccountEntry,
+    credential: BuddyCredential,
+  ): Promise<ClaimOutcome> => {
+    const result = await buddyCreditsCall(entry, credential,
+      (current) => claimDailyCheckinDetailed(current, CODEBUDDY, config.fetcher))
+    return result.outcome.kind === 'failed' && result.error !== undefined
+      ? { ...result.outcome, message: result.error }
+      : result.outcome
+  }
 
   /**
    * 用量徽标的显示偏好（`$DSH_HOME/channel-pack/ui-preferences.json`）。
@@ -1826,7 +1887,56 @@ function registerChannelPackEndpoints(
         const id = `${provider}-${shortId()}`
         const suffix = shortId().toUpperCase()
         const refName = `${provider.toUpperCase()}_ACCOUNT_${suffix}`
-if (provider === LOBSTERAI.id) {
+        if (provider === CODEBUDDY.id) {
+          const auth = config.buddy
+          if (auth === undefined) {
+            return {
+              ok: false,
+              error: { code: 'provider-unavailable', message: 'CodeBuddy 认证服务未就绪' },
+            }
+          }
+          let state: string
+          let authUrl: string
+          try {
+            const authState = await fetchAuthState(config.fetcher, undefined, CODEBUDDY)
+            state = authState.state
+            authUrl = decorateLoginUrl(authState.authUrl, CODEBUDDY)
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error)
+            throw new Error(`无法获取 CodeBuddy 登录地址（Host 网络请求失败）：${reason}`)
+          }
+          const abort = new AbortController()
+          pendingBuddyLogins.set(id, abort)
+          pendingLoginFailures.delete(id)
+          await pool.addAccount({
+            id,
+            provider: CODEBUDDY.id,
+            nickname: id,
+            enabled: true,
+            credentialRef: refName,
+            refreshable: false,
+            createdAt: Date.now(),
+          })
+          runBuddyLoginFlow({
+            state,
+            product: CODEBUDDY,
+            openBrowser: () => {},
+            ...config.fetcher === undefined ? {} : { fetcher: config.fetcher },
+            signal: abort.signal,
+          }).then(async (flow) => {
+            pendingBuddyLogins.delete(id)
+            if (pool.findAccount(id) === undefined) return
+            await auth.saveCredential(flow.access, refName, id, pool)
+            pendingLoginFailures.delete(id)
+          }).catch((error: unknown) => {
+            pendingBuddyLogins.delete(id)
+            const reason = error instanceof Error ? error.message : String(error)
+            ctx.logger.warn(`[channel-pack] background ${CODEBUDDY.id} login failed for ${id}: ${reason}`)
+            void pool.removeAccount(id).catch(() => {})
+            if (!abort.signal.aborted) rememberLoginFailure(id, reason.slice(0, 500))
+          })
+          return { ok: true, value: { accountId: id, loginUrl: authUrl } }
+        } else if (provider === LOBSTERAI.id) {
 
           const started = await lobsterai.startLogin({ refName })
           await pool.addAccount({
@@ -2430,6 +2540,8 @@ if (provider === LOBSTERAI.id) {
           throw error
         }
         await cancelOtherLogin(req.accountId)
+        pendingBuddyLogins.get(req.accountId)?.abort()
+        pendingBuddyLogins.delete(req.accountId)
         await pool.removeAccount(req.accountId)
         pendingLoginFailures.delete(req.accountId)
         return { ok: true, value: undefined }
@@ -2487,6 +2599,9 @@ if (provider === LOBSTERAI.id) {
           switch (entry.provider) {
             case LOBSTERAI.id:
               await lobsterai.refreshAccountCredential(entry.credentialRef, pool, entry.id)
+              break
+            case CODEBUDDY.id:
+              await requireBuddyAuth().refreshAccountCredential(entry.credentialRef, pool, entry.id)
               break
             case QODER.id:
             case QODER_CN.id:
@@ -3007,6 +3122,16 @@ if (provider === LOBSTERAI.id) {
       // 各渠道显式分派协议，未知或退役渠道不调用任何默认端点。
       case 'credits.status': {
         const req = payload as RpcCreditsStatusRequest
+        if (req.provider === CODEBUDDY.id) {
+          const accounts = await pool.listAccounts(req.provider)
+          const value = await collectCreditsStatus<BuddyCredential, BuddyProduct>(accounts, CODEBUDDY, {
+            resolve: (ref) => ctx.credentials.resolve(ref),
+            fetchStatus: (credential, _product, entry) =>
+              buddyCheckinStatus(entry, credential).then((result) => result.status),
+            warn: (msg) => ctx.logger?.warn?.(msg),
+          })
+          return { ok: true, value: { accounts: value } satisfies RpcCreditsStatusResponse }
+        }
         if (req.provider === LOBSTERAI.id) {
           // LobsterAI 没有独立的「签到状态」端点：活动状态要经
 
@@ -3091,6 +3216,16 @@ if (provider === LOBSTERAI.id) {
           try { return await task } finally { activeClaims.delete(req.provider) }
         }
         const accounts = await pool.listAccounts(req.provider)
+        if (req.provider === CODEBUDDY.id) {
+          const value = await collectClaimResults<BuddyCredential, BuddyProduct>(accounts, CODEBUDDY, {
+            resolve: (ref) => ctx.credentials.resolve(ref),
+            fetchStatus: (credential, _product, entry) =>
+              buddyCheckinStatus(entry, credential).then((result) => result.status),
+            claim: (credential, _product, entry) => buddyClaim(entry, credential),
+            warn: (msg) => ctx.logger?.warn?.(msg),
+          })
+          return { ok: true, value: value satisfies RpcCreditsClaimAllResponse }
+        }
         if (isQoderFamily(req.provider)) {
           const { product } = requireQoderFamily(req.provider)
           // Qoder 的领取流程**自带活动列表查询**（loadCampaigns → 逐个 claim），
@@ -3261,6 +3396,24 @@ if (provider === LOBSTERAI.id) {
       case 'credits.balances': {
         const req = payload as RpcCreditsBalancesRequest
         const accounts = await pool.listAccounts(req.provider)
+        if (req.provider === CODEBUDDY.id) {
+          const values = await collectCreditBalances<BuddyCredential, BuddyProduct>(accounts, CODEBUDDY, {
+            resolve: (ref) => ctx.credentials.resolve(ref),
+            fetchBalanceDetailed: async (credential, _product, entry) => {
+              const result = await buddyCreditsCall(entry, credential,
+                (current) => fetchCreditBalanceDetailed(current, CODEBUDDY, config.fetcher))
+              return {
+                balance: result.balance,
+                ...result.error === undefined ? {} : { error: result.error },
+              }
+            },
+            warn: (msg) => ctx.logger?.warn?.(msg),
+          })
+          return {
+            ok: true,
+            value: { accounts: values, windowDays: buddyExpiringWindowDays() } satisfies RpcCreditsBalancesResponse,
+          }
+        }
         if (req.provider === LOBSTERAI.id) {
           const values = await collectCreditBalances<LobsteraiCredential, typeof LOBSTERAI>(accounts, LOBSTERAI, {
             resolve: (ref) => ctx.credentials.resolve(ref),

@@ -52,3 +52,23 @@ export function parseRateLimitError(
     return status === 429 ? fallback() : null
   }
 }
+
+/** 模型整体饱和的业务码（实测 14003）：与账号额度限流是两件事。 */
+export const MODEL_SATURATION_BUSINESS_CODE = 14003
+const MODEL_SATURATION_PATTERN = /模型繁忙|请求量饱和|model\s+busy|currently\s+saturated/i
+
+/**
+ * 判断失败是否属于「模型整体饱和」，而不是某个账号的额度限流。
+ * 14003 常与 HTTP 429 同时出现，因此必须在 isRateLimited() 前判定。
+ */
+export function isModelSaturationError(status: number | undefined, body: string): boolean {
+  if (typeof status === 'number' && status < 400) return false
+  if (body.length === 0) return false
+  try {
+    const code = (JSON.parse(body) as Record<string, unknown>).code
+    if (code === MODEL_SATURATION_BUSINESS_CODE || code === String(MODEL_SATURATION_BUSINESS_CODE)) return true
+  } catch {
+    // 非 JSON 时继续用文案判定。
+  }
+  return MODEL_SATURATION_PATTERN.test(body)
+}

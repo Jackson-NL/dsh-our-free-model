@@ -522,3 +522,11 @@ for (const ending of ['cancel', 'unmount']) {
   }
 }
 console.log('ok  Gemini manual callback UI guards duplicates, cancels server login and fences late completions')
+
+{
+  const app = mount('buddy', { create: () => ({ accountId: 'fixture-buddy', loginUrl: URL_FIXTURE }) })
+  await app.add()
+  app.button('Cancel').props.onClick()
+  assert.deepEqual(app.calls.find(row => row.method === 'account.delete').payload, { accountId: 'fixture-buddy' }, 'CodeBuddy cancellation removes the pending placeholder')
+}
+console.log('ok  CodeBuddy cancellation removes its pending server login')

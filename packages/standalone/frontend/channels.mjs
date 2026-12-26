@@ -28,7 +28,7 @@ async function rpc(method, payload = {}) {
   if (!result.ok) throw new Error(result.error?.message ?? t('ct.rpcError'))
   return shared.validateChannelResult(method, result.value)
 }
-const lockedProviders = new Set(['loomy'])
+const lockedProviders = new Set(['loomy', 'buddy'])
 
 function ChannelTools({ summary }) {
   const [provider, setProvider] = React.useState('lobsterai')
